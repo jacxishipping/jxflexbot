@@ -7,24 +7,34 @@ import SwiftUI
 
 struct ScannerConsoleView: View {
     @Environment(FlexbotModel.self) private var model
-    let onOpenAccount: () -> Void
+    let onOpenSettings: () -> Void
     let onOpenFilters: () -> Void
 
     private var hasSecured: Bool {
-        model.blocksSecured > 0 && !model.isScanning
+        model.blocksSecured > 0
+            && !model.isScanning
+            && !model.captchaPhase.isBusy
+            && !model.captchaPhase.isPaused
     }
 
-    private var needsAccountAction: Bool {
+    private var needsSettingsAction: Bool {
+        if model.captchaPhase.isPaused && !model.demoMode {
+            return true
+        }
         guard let scanError = model.scanError else { return false }
         return !model.demoMode && (
             !model.isConnected
-            || scanError.localizedCaseInsensitiveContains("account")
+            || scanError.localizedCaseInsensitiveContains("settings")
             || scanError.localizedCaseInsensitiveContains("session")
             || scanError.localizedCaseInsensitiveContains("verification")
+            || scanError.localizedCaseInsensitiveContains("captcha")
         )
     }
 
     private var statusTitle: String {
+        if model.isCaptchaSolving {
+            return "Solving CAPTCHA"
+        }
         if model.isAccepting {
             return "Securing your block"
         }
@@ -34,10 +44,16 @@ struct ScannerConsoleView: View {
         if hasSecured {
             return "Block secured"
         }
+        if model.captchaPhase.isPaused {
+            return "Verification paused"
+        }
         return "Ready to hunt"
     }
 
     private var statusSubtitle: String {
+        if model.isCaptchaSolving {
+            return "\(model.captchaPhase.detail) Flexbot will pick the hunt back up when verification finishes."
+        }
         if model.isAccepting {
             return model.demoMode
                 ? "Sending the simulated accept now."
@@ -49,8 +65,14 @@ struct ScannerConsoleView: View {
         if hasSecured {
             return "Your latest block is locked in. Start a fresh hunt whenever you're ready."
         }
+        if model.captchaPhase.isPaused {
+            if model.scanError == nil {
+                return model.captchaPhase.detail
+            }
+            return "Verification needs attention. Open Settings to retry."
+        }
         if !model.demoMode && !model.isConnected {
-            return "Connect Amazon Flex to hunt live blocks, or switch on Demo Mode in Account."
+            return "Connect Amazon Flex to hunt live blocks, or switch on Demo Mode in Settings."
         }
         return "Flexbot watches for blocks that fit your filters — and accepts the first match for you."
     }
@@ -58,6 +80,9 @@ struct ScannerConsoleView: View {
     private var actionTitle: String {
         if !model.demoMode && !model.isConnected {
             return "Connect Amazon Flex"
+        }
+        if model.isCaptchaSolving {
+            return model.isScanning ? "Stop hunting" : "Solving…"
         }
         if model.isAccepting {
             return "Securing block…"
@@ -68,6 +93,9 @@ struct ScannerConsoleView: View {
         if hasSecured {
             return "Hunt again"
         }
+        if model.captchaPhase.isPaused {
+            return "Retry hunting"
+        }
         return "Start hunting"
     }
 
@@ -75,31 +103,43 @@ struct ScannerConsoleView: View {
         if !model.demoMode && !model.isConnected {
             return "person.badge.key.fill"
         }
+        if model.isAccepting && !model.isCaptchaSolving {
+            return "lock.fill"
+        }
+        if model.isCaptchaSolving {
+            return model.isScanning ? "stop.fill" : "hourglass"
+        }
         if model.isScanning {
             return "stop.fill"
         }
-        if hasSecured {
+        if hasSecured || model.captchaPhase.isPaused {
             return "arrow.clockwise"
         }
         return "play.fill"
     }
 
     private var scannerStatusText: String {
+        if model.isCaptchaSolving { return "Verifying" }
         if model.isAccepting { return "Accepting" }
         if model.isScanning { return "Scanning" }
         if hasSecured { return "Secured" }
+        if model.captchaPhase.isPaused { return "Paused" }
         return "Idle"
     }
 
     private var scannerStatusIcon: String {
+        if model.isCaptchaSolving { return "checkmark.shield.fill" }
         if model.isAccepting { return "lock.fill" }
         if model.isScanning { return "dot.radiowaves.left.and.right" }
         if hasSecured { return "checkmark.seal.fill" }
+        if model.captchaPhase.isPaused { return "exclamationmark.triangle.fill" }
         return "pause.fill"
     }
 
     private var scannerStatusTint: Color {
         if hasSecured { return FlexbotTheme.mint }
+        if model.isCaptchaSolving { return FlexbotTheme.amber }
+        if model.captchaPhase.isPaused { return FlexbotTheme.coral }
         if model.isScanning || model.isAccepting { return FlexbotTheme.amber }
         return FlexbotTheme.mutedInk
     }
@@ -130,7 +170,7 @@ struct ScannerConsoleView: View {
                     text: scannerStatusText,
                     systemImage: scannerStatusIcon,
                     tint: scannerStatusTint,
-                    filled: model.isScanning
+                    filled: model.isScanning || model.isCaptchaSolving
                 )
             }
 
@@ -157,7 +197,7 @@ struct ScannerConsoleView: View {
 
             Button(action: primaryAction) {
                 HStack(spacing: 9) {
-                    if model.isAccepting {
+                    if model.isAccepting && !model.isCaptchaSolving {
                         ProgressView()
                             .controlSize(.small)
                             .tint(FlexbotTheme.ink)
@@ -168,7 +208,10 @@ struct ScannerConsoleView: View {
                 }
             }
             .buttonStyle(ScannerActionButtonStyle(isScanning: model.isScanning, isSecured: hasSecured))
-            .disabled(model.isAccepting)
+            .disabled(
+                (model.isAccepting && !model.isCaptchaSolving)
+                || (model.isCaptchaSolving && !model.isScanning)
+            )
             .accessibilityHint(model.isScanning ? "Stops watching for blocks." : "Starts watching for blocks that match your filters.")
 
             if let scanError = model.scanError {
@@ -217,7 +260,7 @@ struct ScannerConsoleView: View {
 
     private func primaryAction() {
         if !model.demoMode && !model.isConnected {
-            onOpenAccount()
+            onOpenSettings()
         } else {
             model.toggleScanning()
         }
@@ -236,8 +279,8 @@ struct ScannerConsoleView: View {
                     .foregroundStyle(FlexbotTheme.ink.opacity(0.92))
                     .fixedSize(horizontal: false, vertical: true)
 
-                if needsAccountAction {
-                    Button("Open Account", action: onOpenAccount)
+                if needsSettingsAction {
+                    Button("Open Settings", action: onOpenSettings)
                         .font(.flexBody(13, weight: .bold))
                         .foregroundStyle(FlexbotTheme.coral)
                 }

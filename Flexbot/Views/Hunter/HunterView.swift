@@ -9,7 +9,7 @@ struct HunterView: View {
     @Environment(FlexbotModel.self) private var model
     let onOpenFilters: () -> Void
 
-    @State private var showAccount = false
+    @State private var showSettings = false
     @State private var showHistory = false
 
     var body: some View {
@@ -20,7 +20,7 @@ struct HunterView: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         ScannerConsoleView(
-                            onOpenAccount: { showAccount = true },
+                            onOpenSettings: { showSettings = true },
                             onOpenFilters: onOpenFilters
                         )
 
@@ -58,15 +58,15 @@ struct HunterView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        showAccount = true
+                        showSettings = true
                     } label: {
-                        Image(systemName: "person.crop.circle")
-                            .font(.system(size: 17, weight: .semibold))
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .semibold))
                     }
-                    .accessibilityLabel("Account")
+                    .accessibilityLabel("Settings")
                 }
             }
-            .sheet(isPresented: $showAccount) {
+            .sheet(isPresented: $showSettings) {
                 AccountView()
             }
             .sheet(isPresented: $showHistory) {

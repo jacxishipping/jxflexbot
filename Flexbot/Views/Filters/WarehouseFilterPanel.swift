@@ -7,7 +7,7 @@ import SwiftUI
 
 struct WarehouseFilterPanel: View {
     @Environment(FlexbotModel.self) private var model
-    let onOpenAccount: () -> Void
+    let onOpenSettings: () -> Void
 
     var body: some View {
         FilterPanel {
@@ -145,7 +145,7 @@ struct WarehouseFilterPanel: View {
                     .foregroundStyle(FlexbotTheme.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Button("Open Account", action: onOpenAccount)
+                Button("Open Settings", action: onOpenSettings)
                     .buttonStyle(FlexChipButtonStyle())
             } else if !model.demoMode && model.isConnected && !model.isRefreshingWarehouses && model.warehouseLoadError == nil {
                 Text("No eligible warehouses were returned for this account.")

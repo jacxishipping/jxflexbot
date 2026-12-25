@@ -8,6 +8,18 @@ import SwiftUI
 struct ContentView: View {
     @Environment(FlexbotModel.self) private var model
     @State private var selectedTab: AppTab = .hunter
+    @State private var showSettings = false
+
+    private var captchaAlertBinding: Binding<Bool> {
+        Binding(
+            get: { model.captchaAlertMessage != nil },
+            set: { newValue in
+                if !newValue {
+                    model.dismissCaptchaAlert()
+                }
+            }
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -37,6 +49,23 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .sensoryFeedback(.success, trigger: model.securedBlock?.id) { _, newValue in
             newValue != nil
+        }
+        .sheet(isPresented: $showSettings) {
+            AccountView()
+        }
+        .alert("CAPTCHA needs attention", isPresented: captchaAlertBinding) {
+            Button("Open Settings") {
+                model.dismissCaptchaAlert()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    showSettings = true
+                }
+            }
+            Button("Not now", role: .cancel) {
+                model.dismissCaptchaAlert()
+            }
+        } message: {
+            Text(model.captchaAlertMessage ?? "Flexbot paused because Amazon asked for verification.")
         }
     }
 }

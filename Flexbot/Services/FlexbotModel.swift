@@ -37,6 +37,20 @@ final class FlexbotModel {
         }
     }
 
+    var captchaSolverBaseURL: String {
+        didSet {
+            if captchaSolverBaseURL != oldValue {
+                store.saveCaptchaSolverBaseURL(captchaSolverBaseURL)
+            }
+        }
+    }
+
+    private(set) var captchaStats: CaptchaSolverStats {
+        didSet {
+            store.saveCaptchaStats(captchaStats)
+        }
+    }
+
     // MARK: - Session state
 
     private(set) var accountSession: AccountSession?
@@ -60,6 +74,13 @@ final class FlexbotModel {
 
     private(set) var isRefreshingWarehouses = false
     var warehouseLoadError: String?
+
+    // MARK: - CAPTCHA state
+
+    private(set) var captchaPhase: CaptchaPhase = .idle
+    private(set) var pendingCaptcha: PendingCaptcha?
+    var captchaAlertMessage: String?
+    var captchaConfigError: String?
 
     // MARK: - Dependencies
 
@@ -89,6 +110,8 @@ final class FlexbotModel {
         let storedWarehouses = store.loadLiveWarehouses()
         let activeWarehouses = useDemoMode ? Warehouse.demoWarehouses : storedWarehouses
         let loadedFilters = store.loadFilters().normalised(for: activeWarehouses)
+        let storedSolverURL = store.loadCaptchaSolverBaseURL() ?? CaptchaSolverClient.defaultBaseURLString
+        let storedCaptchaStats = store.loadCaptchaStats()
 
         self.store = store
         self.authService = authService
@@ -99,7 +122,10 @@ final class FlexbotModel {
         self.acceptedBlocks = store.loadAcceptedBlocks()
         self.demoMode = useDemoMode
         self.filters = loadedFilters
+        self.captchaSolverBaseURL = storedSolverURL
+        self.captchaStats = storedCaptchaStats
         self.warehouseLoadError = nil
+        self.captchaConfigError = nil
     }
 
     // MARK: - Derived state
@@ -129,6 +155,25 @@ final class FlexbotModel {
         demoMode ? "sparkles" : (isConnected ? "antenna.radiowaves.left.and.right" : "exclamationmark.triangle.fill")
     }
 
+    var isCaptchaSolving: Bool {
+        captchaPhase.isBusy
+    }
+
+    var canRetryCaptcha: Bool {
+        guard !isCaptchaSolving else { return false }
+        if pendingCaptcha != nil {
+            return !demoMode && isConnected
+        }
+        return captchaPhase.isPaused
+    }
+
+    var isCaptchaAPIKeyConfigured: Bool {
+        guard let key = ApiKeyManager.shared.get(key: CaptchaSolverClient.apiKeyName) else {
+            return false
+        }
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // MARK: - Scanner controls
 
     func toggleScanning() {
@@ -140,7 +185,7 @@ final class FlexbotModel {
     }
 
     func startScanning() {
-        guard !isScanning, !isAccepting, !isPreparingLiveScan else { return }
+        guard !isScanning, !isAccepting, !isPreparingLiveScan, !isCaptchaSolving else { return }
         if !demoMode && !isConnected {
             scanError = "Connect Amazon Flex or switch on Demo Mode to start hunting."
             return
@@ -154,7 +199,7 @@ final class FlexbotModel {
                 await self.refreshWarehouses()
                 self.isPreparingLiveScan = false
                 guard self.isConnected, self.warehouseLoadError == nil else {
-                    self.scanError = self.warehouseLoadError ?? "Couldn't load your Amazon Flex warehouses. Try again from Account."
+                    self.scanError = self.warehouseLoadError ?? "Couldn't load your Amazon Flex warehouses. Try again from Settings."
                     return
                 }
                 self.beginScanLoop()
@@ -180,6 +225,11 @@ final class FlexbotModel {
         lastScanAt = nil
         nextScanAt = nil
         scanDelayAfterRateLimit = nil
+        pendingCaptcha = nil
+        captchaAlertMessage = nil
+        if captchaPhase.isPaused {
+            captchaPhase = .idle
+        }
         demoGenerator.reset()
         isScanning = true
 
@@ -195,6 +245,9 @@ final class FlexbotModel {
         acceptingOfferID = nil
         nextScanAt = nil
         scanDelayAfterRateLimit = nil
+        if captchaPhase.isBusy {
+            captchaPhase = .idle
+        }
         scanTask?.cancel()
         scanTask = nil
     }
@@ -251,11 +304,11 @@ final class FlexbotModel {
                 scanError = nil
                 await processOffers(simulated, now: scanStartedAt)
             } else {
-                let offers = try await withAuthorizedSession { session in
-                    try await apiClient.fetchOffers(
+                let offers = try await withCaptchaRetry(origin: .offerRefresh) { session in
+                    try await self.apiClient.fetchOffers(
                         session: session,
-                        warehouses: liveWarehouses,
-                        filters: filters
+                        warehouses: self.liveWarehouses,
+                        filters: self.filters
                     )
                 }
                 guard !Task.isCancelled, isScanning else { return }
@@ -288,7 +341,13 @@ final class FlexbotModel {
     }
 
     private func handleScanError(_ error: Error) {
-        if Task.isCancelled || error is CancellationError {
+        if Task.isCancelled || isCancellation(error) {
+            return
+        }
+
+        if let resolutionError = error as? CaptchaResolutionError {
+            scanError = resolutionError.errorDescription
+            haltScanning()
             return
         }
 
@@ -310,10 +369,13 @@ final class FlexbotModel {
 
         switch apiError {
         case .unauthorized:
-            scanError = "Your Amazon session expired. Reconnect in Account."
+            scanError = "Your Amazon session expired. Reconnect in Settings."
             haltScanning()
-        case .verificationRequired:
-            scanError = "Amazon asked for a verification challenge. Open Account and reconnect, then hunt again."
+        case .verificationRequired, .captchaRequired:
+            scanError = "Amazon asked for a verification challenge. Open Settings and reconnect, then hunt again."
+            haltScanning()
+        case .captchaValidationFailed(let message):
+            scanError = message
             haltScanning()
         case .rateLimited:
             scanError = "Amazon is rate limiting scans. Cooling down for 15 seconds."
@@ -411,8 +473,8 @@ final class FlexbotModel {
                 try? await Task.sleep(for: .milliseconds(550))
                 guard !Task.isCancelled, isScanning else { return }
             } else {
-                try await withAuthorizedSession { session in
-                    try await apiClient.acceptOffer(session: session, offerId: offer.offerId)
+                try await withCaptchaRetry(origin: .acceptOffer) { session in
+                    try await self.apiClient.acceptOffer(session: session, offerId: offer.offerId)
                 }
                 guard !Task.isCancelled, isScanning else { return }
             }
@@ -430,7 +492,19 @@ final class FlexbotModel {
             securedBlock = accepted
             haltScanning()
         } catch {
-            if Task.isCancelled || error is CancellationError {
+            if Task.isCancelled || isCancellation(error) {
+                return
+            }
+
+            if let captchaError = error as? CaptchaResolutionError {
+                let message = captchaError.errorDescription ?? "Amazon verification is needed."
+                updateFeedItem(offerId: offer.offerId) { item in
+                    item.outcome = .failed
+                    item.reason = "CAPTCHA: \(message)"
+                    item.timestamp = Date()
+                }
+                scanError = message
+                haltScanning()
                 return
             }
 
@@ -444,10 +518,13 @@ final class FlexbotModel {
             if let apiError = error as? FlexAPIError {
                 switch apiError {
                 case .unauthorized:
-                    scanError = "Your Amazon session expired. Reconnect in Account."
+                    scanError = "Your Amazon session expired. Reconnect in Settings."
                     haltScanning()
-                case .verificationRequired:
-                    scanError = "Amazon asked for a verification challenge. Open Account and reconnect, then hunt again."
+                case .verificationRequired, .captchaRequired:
+                    scanError = "Amazon asked for a verification challenge. Open Settings and reconnect, then hunt again."
+                    haltScanning()
+                case .captchaValidationFailed(let captchaMessage):
+                    scanError = captchaMessage
                     haltScanning()
                 case .rateLimited:
                     scanError = "Amazon is rate limiting accepts. Cooling down for 15 seconds."
@@ -473,6 +550,359 @@ final class FlexbotModel {
     private func updateFeedItem(offerId: String, transform: (inout FeedItem) -> Void) {
         guard let index = feed.firstIndex(where: { $0.offer.offerId == offerId }) else { return }
         transform(&feed[index])
+    }
+
+    // MARK: - CAPTCHA handling
+
+    private struct WebCaptchaResolution {
+        let uniqueValidationId: String
+        let kind: CaptchaChallengeKind
+    }
+
+    /// Runs a Flex request and, if Amazon answers with a verification redirect, solves it and retries once.
+    private func withCaptchaRetry<T>(
+        origin: CaptchaOrigin,
+        operation: @escaping (AccountSession) async throws -> T
+    ) async throws -> T {
+        do {
+            return try await withAuthorizedSession(operation)
+        } catch let error as FlexAPIError {
+            guard case .captchaRequired(let challenge) = error else {
+                throw error
+            }
+
+            let attemptStartedAt = beginCaptchaAttempt(origin: origin)
+            let resolution: WebCaptchaResolution
+
+            do {
+                guard let session = accountSession else {
+                    throw AmazonAuthError.sessionExpired
+                }
+
+                resolution = try await solveWebCaptcha(
+                    pageURL: challenge.redirectURL,
+                    cookieHeader: session.cookieHeader,
+                    origin: origin,
+                    attemptStartedAt: attemptStartedAt
+                )
+
+                try await withAuthorizedSession { session in
+                    try await apiClient.validateChallenge(
+                        session: session,
+                        uniqueValidationId: resolution.uniqueValidationId
+                    )
+                }
+            } catch {
+                if Task.isCancelled || isCancellation(error) {
+                    captchaPhase = .idle
+                    throw CancellationError()
+                }
+                let message = captchaMessage(for: error)
+                markCaptchaFailure(
+                    message,
+                    origin: origin,
+                    pageURL: challenge.redirectURL,
+                    notify: true
+                )
+                throw CaptchaResolutionError.paused(
+                    message: message,
+                    pageURL: challenge.redirectURL,
+                    origin: origin
+                )
+            }
+
+            markCaptchaSuccess(
+                kind: resolution.kind,
+                origin: origin,
+                startedAt: attemptStartedAt
+            )
+
+            do {
+                return try await withAuthorizedSession(operation)
+            } catch let retryError as FlexAPIError where isCaptchaRequired(retryError) {
+                let message = CaptchaResolutionError.rechallenged.errorDescription
+                    ?? "Amazon asked for another CAPTCHA right after Flexbot solved it."
+                markCaptchaFailure(
+                    message,
+                    origin: origin,
+                    pageURL: challenge.redirectURL,
+                    notify: true
+                )
+                throw CaptchaResolutionError.paused(
+                    message: message,
+                    pageURL: challenge.redirectURL,
+                    origin: origin
+                )
+            }
+        }
+    }
+
+    private func solveWebCaptcha(
+        pageURL: URL,
+        cookieHeader: String,
+        origin: CaptchaOrigin,
+        attemptStartedAt: Date
+    ) async throws -> WebCaptchaResolution {
+        let client = try makeCaptchaSolverClient()
+        captchaPhase = .detecting(origin: origin, startedAt: attemptStartedAt)
+
+        let runner = CaptchaWebChallengeRunner()
+        let completion = try await runner.run(pageURL: pageURL, cookieHeader: cookieHeader) { [weak self] challenge in
+            guard let self else { throw CancellationError() }
+            return try await self.solveDetectedCaptcha(
+                challenge,
+                cookieHeader: cookieHeader,
+                client: client,
+                origin: origin,
+                attemptStartedAt: attemptStartedAt
+            )
+        }
+
+        let uniqueValidationId = FlexCaptchaTokenParser.uniqueValidationId(from: completion.finalURL)
+            ?? completion.fallbackToken
+        guard let uniqueValidationId, !uniqueValidationId.isEmpty else {
+            throw CaptchaResolutionError.failed(
+                "Amazon finished verification, but Flexbot couldn't read the result. Tap Retry to try a fresh challenge."
+            )
+        }
+
+        return WebCaptchaResolution(
+            uniqueValidationId: uniqueValidationId,
+            kind: completion.lastChallengeKind ?? .arkose
+        )
+    }
+
+    private func solveDetectedCaptcha(
+        _ challenge: CaptchaChallenge,
+        cookieHeader: String,
+        client: CaptchaSolverClient,
+        origin: CaptchaOrigin,
+        attemptStartedAt: Date
+    ) async throws -> CaptchaSolution {
+        captchaPhase = .solving(kind: challenge.kind, origin: origin, startedAt: attemptStartedAt)
+        let prepared = try await CaptchaImageLoader.prepare(challenge, cookieHeader: cookieHeader)
+        return try await client.solve(prepared)
+    }
+
+    private func makeCaptchaSolverClient() throws -> CaptchaSolverClient {
+        guard let rawKey = ApiKeyManager.shared.get(key: CaptchaSolverClient.apiKeyName)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawKey.isEmpty else {
+            throw CaptchaSolverError.missingAPIKey
+        }
+        guard let baseURL = CaptchaSolverClient.normalizedBaseURL(captchaSolverBaseURL) else {
+            throw CaptchaSolverError.invalidServiceURL
+        }
+        return CaptchaSolverClient(baseURL: baseURL, apiKey: rawKey)
+    }
+
+    /// Solves a CAPTCHA detected in the in-app Amazon sign-in sheet.
+    func solveCaptchaDuringSignIn(_ challenge: CaptchaChallenge, cookieHeader: String) async -> CaptchaSolution? {
+        if Task.isCancelled {
+            return nil
+        }
+
+        let attemptStartedAt = beginCaptchaAttempt(origin: .signIn)
+
+        do {
+            let client = try makeCaptchaSolverClient()
+            let prepared = try await CaptchaImageLoader.prepare(challenge, cookieHeader: cookieHeader)
+            captchaPhase = .solving(kind: prepared.kind, origin: .signIn, startedAt: attemptStartedAt)
+            let solution = try await client.solve(prepared)
+
+            if Task.isCancelled {
+                captchaPhase = .idle
+                return nil
+            }
+
+            markCaptchaSuccess(kind: prepared.kind, origin: .signIn, startedAt: attemptStartedAt)
+            return solution
+        } catch {
+            if Task.isCancelled || isCancellation(error) {
+                captchaPhase = .idle
+                return nil
+            }
+            let message = captchaMessage(for: error)
+            markCaptchaFailure(message, origin: .signIn, pageURL: nil, notify: false)
+            return nil
+        }
+    }
+
+    /// Records a failure that happened after the solver returned, such as being unable to place the answer on the page.
+    func noteCaptchaFailure(_ message: String, origin: CaptchaOrigin = .signIn) {
+        guard !isCaptchaSolving else { return }
+        markCaptchaFailure(message, origin: origin, pageURL: nil, notify: false)
+    }
+
+    /// Clears a stale sign-in notice when the Amazon sign-in sheet is opened fresh.
+    func clearSignInCaptchaStatus() {
+        if case .paused(_, let origin, _) = captchaPhase, origin == .signIn {
+            captchaPhase = .idle
+        }
+    }
+
+    func dismissCaptchaAlert() {
+        captchaAlertMessage = nil
+    }
+
+    @discardableResult
+    func updateCaptchaSolverBaseURL(_ raw: String) -> String? {
+        guard let normalized = CaptchaSolverClient.normalizedBaseURLString(raw) else {
+            let message = "Enter a full https:// address, for example https://api.2captcha.com."
+            captchaConfigError = message
+            return message
+        }
+        captchaConfigError = nil
+        captchaSolverBaseURL = normalized
+        return nil
+    }
+
+    func resetCaptchaSolverBaseURL() {
+        captchaConfigError = nil
+        captchaSolverBaseURL = CaptchaSolverClient.defaultBaseURLString
+    }
+
+    /// Re-runs the paused verification, or resumes hunting when there is no stored page to replay.
+    func retryCaptchaSolving() async {
+        guard !isCaptchaSolving else { return }
+        captchaAlertMessage = nil
+
+        if let pending = pendingCaptcha {
+            guard !demoMode, isConnected, let session = accountSession else {
+                let message = "Connect Amazon Flex in Settings before retrying this verification."
+                markCaptchaFailure(message, origin: pending.origin, pageURL: pending.pageURL, notify: false)
+                return
+            }
+
+            let attemptStartedAt = beginCaptchaAttempt(origin: pending.origin)
+
+            do {
+                let resolution = try await solveWebCaptcha(
+                    pageURL: pending.pageURL,
+                    cookieHeader: session.cookieHeader,
+                    origin: pending.origin,
+                    attemptStartedAt: attemptStartedAt
+                )
+
+                try await withAuthorizedSession { session in
+                    try await apiClient.validateChallenge(
+                        session: session,
+                        uniqueValidationId: resolution.uniqueValidationId
+                    )
+                }
+
+                markCaptchaSuccess(
+                    kind: resolution.kind,
+                    origin: pending.origin,
+                    startedAt: attemptStartedAt
+                )
+                scanError = nil
+
+                if isConnected, !demoMode, !isScanning {
+                    startScanning()
+                }
+            } catch {
+                if Task.isCancelled || isCancellation(error) {
+                    captchaPhase = .idle
+                    return
+                }
+                let message = captchaMessage(for: error)
+                markCaptchaFailure(
+                    message,
+                    origin: pending.origin,
+                    pageURL: pending.pageURL,
+                    notify: false
+                )
+                scanError = message
+            }
+            return
+        }
+
+        guard captchaPhase.isPaused else { return }
+        captchaPhase = .idle
+        scanError = nil
+        if !demoMode, isConnected, !isScanning {
+            startScanning()
+        }
+    }
+
+    private func beginCaptchaAttempt(origin: CaptchaOrigin) -> Date {
+        let startedAt = Date()
+        captchaStats.attempts += 1
+        captchaStats.lastAttemptAt = startedAt
+        captchaPhase = .detecting(origin: origin, startedAt: startedAt)
+        captchaAlertMessage = nil
+        return startedAt
+    }
+
+    private func markCaptchaSuccess(
+        kind: CaptchaChallengeKind,
+        origin: CaptchaOrigin,
+        startedAt: Date
+    ) {
+        let now = Date()
+        let duration = max(0, now.timeIntervalSince(startedAt))
+        captchaStats.successes += 1
+        captchaStats.lastSuccessAt = now
+        captchaStats.lastSolveDuration = duration
+        captchaPhase = .succeeded(kind: kind, origin: origin, at: now, duration: duration)
+        pendingCaptcha = nil
+        captchaAlertMessage = nil
+    }
+
+    private func markCaptchaFailure(
+        _ message: String,
+        origin: CaptchaOrigin,
+        pageURL: URL?,
+        notify: Bool
+    ) {
+        let now = Date()
+        captchaStats.failures += 1
+        captchaStats.lastFailureAt = now
+        captchaStats.lastFailureMessage = message
+        captchaPhase = .paused(message: message, origin: origin, at: now)
+        if let pageURL {
+            pendingCaptcha = PendingCaptcha(pageURL: pageURL, origin: origin, createdAt: now)
+        } else if origin == .signIn {
+            pendingCaptcha = nil
+        }
+        if notify {
+            captchaAlertMessage = message
+        }
+    }
+
+    private func captchaMessage(for error: Error) -> String {
+        if let resolution = error as? CaptchaResolutionError {
+            return resolution.errorDescription ?? "Amazon verification failed."
+        }
+        if let runner = error as? CaptchaWebRunnerError {
+            return runner.errorDescription ?? "Amazon verification failed."
+        }
+        if let solver = error as? CaptchaSolverError {
+            return solver.errorDescription ?? "CAPTCHA solving failed."
+        }
+        if let auth = error as? AmazonAuthError {
+            return auth.errorDescription ?? "Amazon sign-in failed."
+        }
+        return FlexAPIError.friendlyMessage(for: error)
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let solver = error as? CaptchaSolverError, case .cancelled = solver {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        return false
+    }
+
+    private func isCaptchaRequired(_ error: FlexAPIError) -> Bool {
+        if case .captchaRequired = error { return true }
+        return false
     }
 
     // MARK: - Filters and warehouses
@@ -520,6 +950,13 @@ final class FlexbotModel {
         demoMode = enabled
         scanError = nil
         warehouseLoadError = nil
+        captchaAlertMessage = nil
+        if enabled {
+            pendingCaptcha = nil
+            if captchaPhase.isPaused {
+                captchaPhase = .idle
+            }
+        }
         normalizeWarehouseSelection()
 
         if !enabled && liveWarehouses.isEmpty {
@@ -542,6 +979,10 @@ final class FlexbotModel {
         store.saveSession(session)
         demoMode = false
         scanError = nil
+        captchaAlertMessage = nil
+        if captchaPhase.isPaused, pendingCaptcha == nil {
+            captchaPhase = .idle
+        }
         normalizeWarehouseSelection()
         await refreshWarehouses()
     }
@@ -578,6 +1019,9 @@ final class FlexbotModel {
         warehouseLoadError = nil
         demoMode = true
         scanError = nil
+        pendingCaptcha = nil
+        captchaAlertMessage = nil
+        captchaPhase = .idle
         normalizeWarehouseSelection()
     }
 }

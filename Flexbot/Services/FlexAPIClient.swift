@@ -10,6 +10,8 @@ import Foundation
 enum FlexAPIError: LocalizedError {
     case unauthorized
     case verificationRequired
+    case captchaRequired(FlexCaptchaChallenge)
+    case captchaValidationFailed(String)
     case rateLimited
     case offerUnavailable
     case invalidResponse
@@ -20,9 +22,13 @@ enum FlexAPIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unauthorized:
-            "Your Amazon session expired. Reconnect in Account."
+            "Your Amazon session expired. Reconnect in Settings."
         case .verificationRequired:
-            "Amazon asked for a verification challenge. Reconnect in Account, then hunt again."
+            "Amazon asked for a verification challenge. Reconnect in Settings, then hunt again."
+        case .captchaRequired:
+            "Amazon asked for a CAPTCHA verification."
+        case .captchaValidationFailed(let message):
+            message
         case .rateLimited:
             "Amazon is rate limiting scans. Cooling down."
         case .offerUnavailable:
@@ -92,6 +98,7 @@ struct FlexAPIClient {
         case offers
         case accept
         case metadata
+        case validation
     }
 
     // MARK: - Warehouses
@@ -201,6 +208,28 @@ struct FlexAPIClient {
         _ = try await send(request, kind: .accept)
     }
 
+    // MARK: - CAPTCHA validation
+
+    /// Tells Amazon that Flexbot completed its verification challenge so the blocked request can be retried.
+    func validateChallenge(session: AccountSession, uniqueValidationId: String) async throws {
+        let challengeTokenData: Data
+        do {
+            challengeTokenData = try JSONSerialization.data(
+                withJSONObject: ["uniqueValidationId": uniqueValidationId]
+            )
+        } catch {
+            throw FlexAPIError.captchaValidationFailed("Couldn't prepare the CAPTCHA result for Amazon.")
+        }
+        guard let challengeToken = String(data: challengeTokenData, encoding: .utf8) else {
+            throw FlexAPIError.captchaValidationFailed("Couldn't prepare the CAPTCHA result for Amazon.")
+        }
+
+        let body = try JSONEncoder().encode(ValidateChallengeRequest(challengeToken: challengeToken))
+        var request = makeRequest(path: "ValidateChallenge", method: "POST", session: session)
+        request.httpBody = body
+        _ = try await send(request, kind: .validation)
+    }
+
     // MARK: - Transport
 
     private func makeRequest(path: String, method: String, session: AccountSession) -> URLRequest {
@@ -241,11 +270,19 @@ struct FlexAPIClient {
         case 200...299:
             return data
         case 300...399:
+            if let location = http.value(forHTTPHeaderField: "Location"),
+               let url = URL(string: location, relativeTo: http.url ?? request.url)?.absoluteURL {
+                throw FlexAPIError.captchaRequired(
+                    FlexCaptchaChallenge(redirectURL: url, statusCode: http.statusCode)
+                )
+            }
             throw FlexAPIError.verificationRequired
         case 401, 403:
             throw FlexAPIError.unauthorized
         case 429:
             throw FlexAPIError.rateLimited
+        case 498:
+            throw FlexAPIError.captchaValidationFailed("Amazon didn't accept the CAPTCHA solution. Tap Retry to try a fresh challenge.")
         case 400:
             switch kind {
             case .offers:
@@ -254,6 +291,8 @@ struct FlexAPIClient {
                 throw FlexAPIError.offerUnavailable
             case .metadata:
                 throw FlexAPIError.server("Amazon Flex couldn't load your warehouses right now (HTTP \(http.statusCode)).")
+            case .validation:
+                throw FlexAPIError.captchaValidationFailed("Amazon didn't accept the CAPTCHA solution. Tap Retry to try a fresh challenge.")
             }
         case 500...599:
             throw FlexAPIError.server("Amazon Flex is having trouble right now (HTTP \(http.statusCode)).")
@@ -319,4 +358,8 @@ private struct OffersRequest: Encodable {
 
 private struct AcceptOfferRequest: Encodable {
     let offerId: String
+}
+
+private struct ValidateChallengeRequest: Encodable {
+    let challengeToken: String
 }

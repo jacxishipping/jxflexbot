@@ -271,4 +271,27 @@ struct SessionStoreTests {
         store.clearSession()
         #expect(store.loadSession() == nil)
     }
+
+    @Test func captchaSettingsAndStatsRoundTrip() {
+        let (store, defaults, suite) = makeStore()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            store.clearSession()
+        }
+
+        #expect(store.loadCaptchaSolverBaseURL() == nil)
+        store.saveCaptchaSolverBaseURL("https://solver.example.com")
+        #expect(store.loadCaptchaSolverBaseURL() == "https://solver.example.com")
+
+        var stats = CaptchaSolverStats()
+        stats.attempts = 4
+        stats.failures = 1
+        stats.successes = 3
+        stats.lastFailureAt = testDate(hour: 8, minute: 15)
+        stats.lastFailureMessage = "Solver timed out"
+        stats.lastSolveDuration = 6.5
+
+        store.saveCaptchaStats(stats)
+        #expect(store.loadCaptchaStats() == stats)
+    }
 }

@@ -7,7 +7,7 @@ import SwiftUI
 
 struct FiltersView: View {
     @Environment(FlexbotModel.self) private var model
-    @State private var showAccount = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -21,7 +21,7 @@ struct FiltersView: View {
                         PayFilterPanel()
                         DurationFilterPanel()
                         TimeFilterPanel()
-                        WarehouseFilterPanel(onOpenAccount: { showAccount = true })
+                        WarehouseFilterPanel(onOpenSettings: { showSettings = true })
 
                         Button {
                             withAnimation(.snappy(duration: 0.25)) {
@@ -51,15 +51,15 @@ struct FiltersView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        showAccount = true
+                        showSettings = true
                     } label: {
-                        Image(systemName: "person.crop.circle")
-                            .font(.system(size: 17, weight: .semibold))
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .semibold))
                     }
-                    .accessibilityLabel("Account")
+                    .accessibilityLabel("Settings")
                 }
             }
-            .sheet(isPresented: $showAccount) {
+            .sheet(isPresented: $showSettings) {
                 AccountView()
             }
         }

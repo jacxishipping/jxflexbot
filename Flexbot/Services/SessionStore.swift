@@ -24,6 +24,8 @@ struct SessionStore {
         static let acceptedBlocks = "flexbot.acceptedBlocks"
         static let liveWarehouses = "flexbot.liveWarehouses"
         static let demoMode = "flexbot.demoMode"
+        static let captchaSolverBaseURL = "flexbot.captchaSolver.baseURL"
+        static let captchaStats = "flexbot.captcha.stats"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -119,5 +121,28 @@ struct SessionStore {
 
     func saveDemoMode(_ isDemo: Bool) {
         defaults.set(isDemo, forKey: DefaultsKey.demoMode)
+    }
+
+    // MARK: - CAPTCHA solver
+
+    func loadCaptchaSolverBaseURL() -> String? {
+        defaults.string(forKey: DefaultsKey.captchaSolverBaseURL)
+    }
+
+    func saveCaptchaSolverBaseURL(_ value: String) {
+        defaults.set(value, forKey: DefaultsKey.captchaSolverBaseURL)
+    }
+
+    func loadCaptchaStats() -> CaptchaSolverStats {
+        guard let data = defaults.data(forKey: DefaultsKey.captchaStats),
+              let stats = try? JSONDecoder().decode(CaptchaSolverStats.self, from: data) else {
+            return CaptchaSolverStats()
+        }
+        return stats
+    }
+
+    func saveCaptchaStats(_ stats: CaptchaSolverStats) {
+        guard let data = try? JSONEncoder().encode(stats) else { return }
+        defaults.set(data, forKey: DefaultsKey.captchaStats)
     }
 }

@@ -22,6 +22,7 @@ struct AccountView: View {
                         header
                         scanningSourcePanel
                         amazonAccountPanel
+                        CaptchaSolverPanel()
                         disclaimer
                     }
                     .frame(maxWidth: 620)
@@ -32,7 +33,7 @@ struct AccountView: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            .navigationTitle("Account")
+            .navigationTitle("Settings")
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -67,11 +68,11 @@ struct AccountView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Your account")
+            Text("Verification & account")
                 .font(.flexDisplay(32))
                 .foregroundStyle(FlexbotTheme.ink)
 
-            Text("Choose how Flexbot watches for blocks and manage the account it uses.")
+            Text("Choose how Flexbot hunts, connect Amazon Flex and control automatic CAPTCHA solving.")
                 .font(.flexBody(14))
                 .foregroundStyle(FlexbotTheme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +204,7 @@ struct AccountView: View {
                 }
                 .buttonStyle(FlexPrimaryButtonStyle())
 
-                Text("A secure Amazon sign-in sheet opens inside Flexbot. Complete every prompt, including any verification code or CAPTCHA.")
+                Text("A secure Amazon sign-in sheet opens inside Flexbot. Flexbot tries to solve CAPTCHAs automatically, and you can still finish any prompt yourself.")
                     .font(.flexBody(12))
                     .foregroundStyle(FlexbotTheme.faintInk)
                     .fixedSize(horizontal: false, vertical: true)

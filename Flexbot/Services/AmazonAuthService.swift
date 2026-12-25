@@ -20,7 +20,7 @@ enum AmazonAuthError: LocalizedError, Equatable {
         case .registrationFailed(let message), .network(let message):
             message
         case .sessionExpired:
-            "Your Amazon session expired. Reconnect your account in Account."
+            "Your Amazon session expired. Reconnect your account in Settings."
         }
     }
 }
