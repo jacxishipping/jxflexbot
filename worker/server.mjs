@@ -71,6 +71,19 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, status: worker.resume() });
     }
 
+    if (method === "GET" && url.pathname === "/v1/activity") {
+      const status = worker.status();
+      return sendJson(response, 200, {
+        ok: true,
+        revision: status.activityRevision,
+        records: worker.getHistory()
+      });
+    }
+
+    if (method === "DELETE" && url.pathname === "/v1/activity") {
+      return sendJson(response, 200, { ok: true, status: worker.clearActivity() });
+    }
+
     if (method === "DELETE" && url.pathname === "/v1/pair") {
       const status = worker.unpair();
       return sendJson(response, 200, { ok: true, status });

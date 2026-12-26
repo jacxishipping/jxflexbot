@@ -74,7 +74,9 @@ export class FlexbotWorker {
     this.acceptedOfferIds = new Set();
     this.store.data.acceptedOfferIds = [];
     this.store.data.lastAccepted = null;
-    this.store.data.stats = { dayKey: null, scans: 0, offersSeen: 0, matches: 0, secured: 0 };
+    this.store.data.dailyStats = {};
+    this.store.data.history = [];
+    this.store.data.historyRevision = 0;
     this.store.data.lastScanAt = null;
     this.store.data.telegramUpdateOffset = Number(payload.telegramOffset) || 0;
     this.runtime.state = this.store.data.session ? "hunting" : "idle";
@@ -222,7 +224,7 @@ export class FlexbotWorker {
   status() {
     const data = this.store.data;
     const paired = this.store.isPaired();
-    this.ensureDailyStats(new Date());
+    const today = this.dayStatsFor(new Date());
     let state;
     if (!paired) {
       state = "idle";
@@ -244,11 +246,13 @@ export class FlexbotWorker {
       heartbeatAt: this.runtime.heartbeatAt || new Date().toISOString(),
       lastScanAt: data.lastScanAt,
       nextScanAt: scanning ? this.runtime.nextScanAt : null,
-      scansToday: data.stats.scans,
-      offersSeenToday: data.stats.offersSeen,
-      matchesToday: data.stats.matches,
-      securedToday: data.stats.secured,
+      scansToday: today.scans,
+      offersSeenToday: today.offersSeen,
+      matchesToday: today.matches,
+      securedToday: today.secured,
       lastAccepted: data.lastAccepted,
+      dailyStats: data.dailyStats || {},
+      activityRevision: data.historyRevision || 0,
       intervalSeconds: data.intervalSeconds,
       hasSession: Boolean(data.session)
     };
@@ -264,19 +268,76 @@ export class FlexbotWorker {
     return null;
   }
 
-  ensureDailyStats(now) {
-    const offset = this.store.data.timezoneOffsetMinutes || 0;
+  ensureDayStats(now) {
+    const data = this.store.data;
+    if (!data.dailyStats || typeof data.dailyStats !== "object") data.dailyStats = {};
+    const offset = data.timezoneOffsetMinutes || 0;
     const key = dayKey(now, offset);
-    if (this.store.data.stats.dayKey !== key) {
-      this.store.data.stats = {
-        dayKey: key,
-        scans: 0,
-        offersSeen: 0,
-        matches: 0,
-        secured: 0
-      };
-      this.store.save();
+    if (!data.dailyStats[key]) {
+      data.dailyStats[key] = emptyDayStats();
     }
+    this.pruneDayStats(now);
+    return data.dailyStats[key];
+  }
+
+  dayStatsFor(now) {
+    const data = this.store.data;
+    const offset = data.timezoneOffsetMinutes || 0;
+    const key = dayKey(now, offset);
+    return data.dailyStats?.[key] || emptyDayStats();
+  }
+
+  pruneDayStats(now) {
+    const data = this.store.data;
+    const offset = data.timezoneOffsetMinutes || 0;
+    const cutoff = dayKey(new Date(now.getTime() - 31 * 86400000), offset);
+    for (const key of Object.keys(data.dailyStats || {})) {
+      if (key < cutoff) delete data.dailyStats[key];
+    }
+  }
+
+  recordActivity(offer, outcome, reason, timestamp = new Date()) {
+    const data = this.store.data;
+    if (!Array.isArray(data.history)) data.history = [];
+    const id = `worker-${offer.offerId}`;
+    const existingIndex = data.history.findIndex((record) => record.id === id);
+    if (existingIndex >= 0) {
+      const existing = data.history[existingIndex];
+      if (existing.outcome === outcome && existing.reason === reason) {
+        return false;
+      }
+      data.history.splice(existingIndex, 1);
+    }
+    data.history.unshift({
+      id,
+      offer,
+      outcome,
+      reason,
+      timestamp: timestamp.toISOString()
+    });
+    if (data.history.length > 500) {
+      data.history.length = 500;
+    }
+    data.historyRevision = (data.historyRevision || 0) + 1;
+    return true;
+  }
+
+  getHistory() {
+    return Array.isArray(this.store.data.history) ? this.store.data.history : [];
+  }
+
+  clearActivity() {
+    const data = this.store.data;
+    data.history = [];
+    data.historyRevision = (data.historyRevision || 0) + 1;
+    data.dailyStats = {};
+    data.lastAccepted = null;
+    if (data.autoPaused) data.autoPaused = false;
+    this.seenOfferIds.clear();
+    this.matchedNotified.clear();
+    this.missedNotified.clear();
+    this.store.save();
+    return this.status();
   }
 
   async runLoop() {
@@ -337,9 +398,9 @@ export class FlexbotWorker {
       if (data.paused) continue;
 
       const now = new Date();
-      this.ensureDailyStats(now);
+      const dayStats = this.ensureDayStats(now);
       data.lastScanAt = now.toISOString();
-      data.stats.scans += 1;
+      dayStats.scans += 1;
 
       let haltedForAccept = false;
       let breakLoopDelay = null;
@@ -350,27 +411,34 @@ export class FlexbotWorker {
 
         if (!this.seenOfferIds.has(offer.offerId)) {
           this.seenOfferIds.add(offer.offerId);
-          data.stats.offersSeen += 1;
+          dayStats.offersSeen += 1;
         }
 
         const result = matchOffer(offer, data.filters, data.timezoneOffsetMinutes || 0);
-        if (!result.matched) continue;
+        if (!result.matched) {
+          this.recordActivity(offer, "skipped", result.reason, now);
+          continue;
+        }
         if (this.acceptedOfferIds.has(offer.offerId)) continue;
 
         if (!this.matchedNotified.has(offer.offerId)) {
           this.matchedNotified.add(offer.offerId);
-          data.stats.matches += 1;
+          dayStats.matches += 1;
           this.sendAlertSafely("matched", offer);
         }
+        this.recordActivity(offer, "matched", "Meets every filter", now);
 
         this.runtime.isAccepting = true;
         try {
           await this.withSession((session) => acceptOffer(session, offer.offerId));
           this.runtime.isAccepting = false;
 
-          const acceptedAt = new Date().toISOString();
-          data.lastAccepted = { offer, acceptedAt };
-          data.stats.secured += 1;
+          const acceptedAt = new Date();
+          data.lastAccepted = { offer, acceptedAt: acceptedAt.toISOString() };
+          const acceptStats = this.ensureDayStats(acceptedAt);
+          acceptStats.secured += 1;
+          acceptStats.earnings += Number(offer.pay) || 0;
+          this.recordActivity(offer, "accepted", "Accepted automatically", acceptedAt);
           this.acceptedOfferIds.add(offer.offerId);
           data.acceptedOfferIds = [...this.acceptedOfferIds].slice(-200);
           data.paused = true;
@@ -386,6 +454,7 @@ export class FlexbotWorker {
         } catch (error) {
           this.runtime.isAccepting = false;
           const reason = acceptFailureReason(error);
+          this.recordActivity(offer, "failed", reason);
           const shouldHalt = this.handleAcceptFailure(error, offer, reason);
           if (shouldHalt) {
             haltedForAccept = true;
@@ -393,6 +462,8 @@ export class FlexbotWorker {
           }
         }
       }
+
+      this.store.save();
 
       const elapsed = Date.now() - scanStartedAt;
       const intervalMs = Math.max(500, (data.intervalSeconds || 2) * 1000);
@@ -696,4 +767,8 @@ function acceptFailureReason(error) {
 function finiteOr(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
+}
+
+function emptyDayStats() {
+  return { scans: 0, offersSeen: 0, matches: 0, secured: 0, earnings: 0 };
 }

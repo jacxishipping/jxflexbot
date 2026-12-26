@@ -155,3 +155,62 @@ test("worker pairs, pauses, resumes and unpairs", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("worker records, deduplicates, summarizes and clears activity history", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "flexbot-worker-"));
+  try {
+    const store = new StateStore(directory);
+    const worker = new FlexbotWorker(store);
+    worker.runtime.heartbeatAt = new Date().toISOString();
+    worker.pair("pairing-token-123456", {
+      session: {
+        refreshToken: "refresh",
+        accessToken: "access",
+        cookieHeader: "",
+        instanceId: "instance",
+        connectedAt: "2026-06-15T08:00:00.000Z"
+      },
+      filters: filters(),
+      warehouses: [{ id: "dlv2", name: "DLV2 · North Valley Station" }],
+      timezoneOffsetMinutes: 0
+    });
+
+    const day = new Date();
+    const dayKeyValue = day.toISOString().slice(0, 10);
+    const stats = worker.ensureDayStats(day);
+    stats.scans = 5;
+    stats.offersSeen = 2;
+    stats.matches = 1;
+    stats.secured = 1;
+    stats.earnings = 92;
+    store.save();
+
+    const statusWithStats = worker.status();
+    assert.equal(statusWithStats.scansToday, 5);
+    assert.equal(statusWithStats.matchesToday, 1);
+    assert.equal(statusWithStats.securedToday, 1);
+    assert.equal(statusWithStats.dailyStats[dayKeyValue].earnings, 92);
+    assert.equal(statusWithStats.activityRevision, 0);
+
+    const low = offer({ offerId: "offer-low", pay: 50 });
+    assert.equal(worker.recordActivity(low, "skipped", "Below $70 minimum", day), true);
+    assert.equal(worker.recordActivity(low, "skipped", "Below $70 minimum", day), false);
+    assert.equal(worker.status().activityRevision, 1);
+    assert.equal(worker.getHistory().length, 1);
+    assert.equal(worker.getHistory()[0].id, "worker-offer-low");
+    assert.equal(worker.getHistory()[0].outcome, "skipped");
+
+    assert.equal(worker.recordActivity(low, "matched", "Meets every filter", day), true);
+    assert.equal(worker.status().activityRevision, 2);
+    assert.equal(worker.getHistory().length, 1);
+    assert.equal(worker.getHistory()[0].outcome, "matched");
+
+    const cleared = worker.clearActivity();
+    assert.equal(cleared.activityRevision, 3);
+    assert.equal(worker.getHistory().length, 0);
+    assert.equal(Object.keys(cleared.dailyStats).length, 0);
+    assert.equal(cleared.scansToday, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

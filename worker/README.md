@@ -8,7 +8,7 @@ An always-on Node.js service that keeps polling Amazon Flex for blocks when the 
 - Stores only a salted hash of the pairing token; every API request uses `Authorization: Bearer <token>`.
 - Polls Flex on the configured interval, matches offers with the same rules as the app, accepts the first match, and sends Telegram alerts if Telegram is linked.
 - Refreshes the Amazon access token with the refresh token on 401 responses.
-- Persists pause state, daily scan counters, accepted blocks and accepted offer ids so scanning resumes after network drops or restarts.
+- Persists pause state, daily scan and earnings counters, offer history, accepted blocks and accepted offer ids so scanning resumes after network drops or restarts.
 - Handles network errors with backoff and keeps the session alive; when Amazon asks for verification or the session expires, it reports that state to the app.
 
 ## Run it
@@ -44,6 +44,8 @@ Deploy the `worker/` folder to any always-on Node.js host that provides a public
 | `PUT` | `/v1/config` | Bearer | Sync filters, warehouses, session or Telegram settings |
 | `POST` | `/v1/pause` | Bearer | Pause immediately |
 | `POST` | `/v1/resume` | Bearer | Resume scanning |
+| `GET` | `/v1/activity` | Bearer | Offer history and its revision |
+| `DELETE` | `/v1/activity` | Bearer | Clear offer history and daily activity stats |
 | `DELETE` | `/v1/pair` | Bearer | Disconnect the app and clear the stored session |
 
 ## Tests

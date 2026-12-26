@@ -67,10 +67,10 @@ export function matchOffer(offer, filters, timezoneOffsetMinutes = 0) {
     return { matched: false, reason: "Warehouse not selected" };
   }
   if (Number(offer.pay) + 0.005 < Number(filters.minPay)) {
-    return { matched: false, reason: "Below minimum pay" };
+    return { matched: false, reason: `Below ${formatMoney(filters.minPay, offer.currencyCode)} minimum` };
   }
   if (Number(filters.minDurationMinutes) > 0 && durationMinutes < Number(filters.minDurationMinutes)) {
-    return { matched: false, reason: "Shorter than minimum length" };
+    return { matched: false, reason: `Shorter than ${formatDuration(filters.minDurationMinutes)}` };
   }
   if (!allowsStart(startTime, filters, timezoneOffsetMinutes)) {
     return { matched: false, reason: "Starts outside your time window" };

@@ -31,6 +31,10 @@ struct ContentView: View {
                     })
                 }
 
+                Tab("Activity", systemImage: "clock.arrow.circlepath", value: AppTab.activity) {
+                    ActivityView()
+                }
+
                 Tab("Filters", systemImage: "slider.horizontal.3", value: AppTab.filters) {
                     FiltersView()
                 }
@@ -79,6 +83,7 @@ struct ContentView: View {
 
 private enum AppTab: Hashable {
     case hunter
+    case activity
     case filters
 }
 

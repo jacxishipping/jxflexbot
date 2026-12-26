@@ -29,6 +29,9 @@ struct SessionStore {
         static let telegramChatID = "flexbot.telegram.chatID"
         static let telegramLastUpdateID = "flexbot.telegram.lastUpdateID"
         static let cloudWorkerURL = "flexbot.cloudWorker.url"
+        static let activityRecords = "flexbot.activity.records"
+        static let localActivityDays = "flexbot.activity.localDays"
+        static let workerActivityDays = "flexbot.activity.workerDays"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -221,5 +224,49 @@ struct SessionStore {
         } else {
             defaults.removeObject(forKey: DefaultsKey.cloudWorkerURL)
         }
+    }
+
+    // MARK: - Activity history
+
+    func loadActivityRecords() -> [ActivityRecord] {
+        guard let data = defaults.data(forKey: DefaultsKey.activityRecords),
+              let records = try? JSONDecoder().decode([ActivityRecord].self, from: data) else {
+            return []
+        }
+        return records
+    }
+
+    func saveActivityRecords(_ records: [ActivityRecord]) {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        defaults.set(data, forKey: DefaultsKey.activityRecords)
+    }
+
+    func loadLocalActivityDays() -> [String: ActivityDayStats] {
+        loadActivityDays(forKey: DefaultsKey.localActivityDays)
+    }
+
+    func saveLocalActivityDays(_ days: [String: ActivityDayStats]) {
+        saveActivityDays(days, forKey: DefaultsKey.localActivityDays)
+    }
+
+    func loadWorkerActivityDays() -> [String: ActivityDayStats] {
+        loadActivityDays(forKey: DefaultsKey.workerActivityDays)
+    }
+
+    func saveWorkerActivityDays(_ days: [String: ActivityDayStats]) {
+        saveActivityDays(days, forKey: DefaultsKey.workerActivityDays)
+    }
+
+    private func loadActivityDays(forKey key: String) -> [String: ActivityDayStats] {
+        guard let data = defaults.data(forKey: key),
+              let days = try? JSONDecoder().decode([String: ActivityDayStats].self, from: data) else {
+            return [:]
+        }
+        return days
+    }
+
+    private func saveActivityDays(_ days: [String: ActivityDayStats], forKey key: String) {
+        guard let data = try? JSONEncoder().encode(days) else { return }
+        defaults.set(data, forKey: key)
     }
 }

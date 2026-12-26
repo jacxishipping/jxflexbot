@@ -29,13 +29,9 @@ const EMPTY_STATE = {
   paused: false,
   autoPaused: false,
   lastScanAt: null,
-  stats: {
-    dayKey: null,
-    scans: 0,
-    offersSeen: 0,
-    matches: 0,
-    secured: 0
-  },
+  dailyStats: {},
+  history: [],
+  historyRevision: 0,
   lastAccepted: null,
   acceptedOfferIds: [],
   telegramUpdateOffset: 0
@@ -76,11 +72,24 @@ export class StateStore {
       decipher.setAuthTag(tag);
       const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
       const parsed = JSON.parse(plaintext.toString("utf8"));
-      return {
+      const merged = {
         ...structuredClone(EMPTY_STATE),
-        ...parsed,
-        stats: { ...EMPTY_STATE.stats, ...(parsed.stats || {}) }
+        ...parsed
       };
+      merged.dailyStats = { ...(parsed.dailyStats || {}) };
+      merged.history = Array.isArray(parsed.history) ? parsed.history : [];
+      merged.historyRevision = Number(parsed.historyRevision) || 0;
+      if (parsed.stats?.dayKey && !merged.dailyStats[parsed.stats.dayKey]) {
+        merged.dailyStats[parsed.stats.dayKey] = {
+          scans: Number(parsed.stats.scans) || 0,
+          offersSeen: Number(parsed.stats.offersSeen) || 0,
+          matches: Number(parsed.stats.matches) || 0,
+          secured: Number(parsed.stats.secured) || 0,
+          earnings: Number(parsed.stats.earnings) || 0
+        };
+      }
+      delete merged.stats;
+      return merged;
     } catch (error) {
       console.error("Flexbot worker could not read saved state; starting fresh.", error.message);
       return structuredClone(EMPTY_STATE);
@@ -137,7 +146,9 @@ export class StateStore {
     this.data.telegram = null;
     this.data.telegramUpdateOffset = 0;
     this.data.lastScanAt = null;
-    this.data.stats = { ...EMPTY_STATE.stats };
+    this.data.dailyStats = {};
+    this.data.history = [];
+    this.data.historyRevision = 0;
     this.data.lastAccepted = null;
     this.data.acceptedOfferIds = [];
     this.save();

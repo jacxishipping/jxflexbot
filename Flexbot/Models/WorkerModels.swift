@@ -42,6 +42,8 @@ struct CloudWorkerStatus: Codable, Equatable {
     var matchesToday: Int
     var securedToday: Int
     var lastAccepted: CloudWorkerAcceptedBlock?
+    var dailyStats: [String: ActivityDayStats]?
+    var activityRevision: Int?
     var intervalSeconds: Int?
     var hasSession: Bool?
 
@@ -112,6 +114,13 @@ struct CloudWorkerConfigUpdate: Encodable {
 struct CloudWorkerResponse: Decodable {
     let ok: Bool
     let status: CloudWorkerStatus?
+    let error: String?
+}
+
+struct CloudWorkerActivityResponse: Decodable {
+    let ok: Bool
+    let revision: Int?
+    let records: [ActivityRecord]?
     let error: String?
 }
 

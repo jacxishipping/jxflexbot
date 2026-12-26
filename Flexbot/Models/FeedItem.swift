@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum OfferOutcome: String, Codable, Hashable {
+enum OfferOutcome: String, Codable, Hashable, CaseIterable {
     case matched
     case accepted
     case skipped

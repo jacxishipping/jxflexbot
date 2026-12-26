@@ -82,6 +82,24 @@ struct CloudWorkerClient {
         try await request(method: "DELETE", path: "v1/pair", body: Optional<CloudWorkerConfigUpdate>.none)
     }
 
+    func fetchActivity() async throws -> CloudWorkerActivityResponse {
+        let data = try await perform(method: "GET", path: "v1/activity", body: Optional<CloudWorkerConfigUpdate>.none)
+        let response: CloudWorkerActivityResponse
+        do {
+            response = try Self.makeDecoder().decode(CloudWorkerActivityResponse.self, from: data)
+        } catch {
+            throw CloudWorkerError.invalidResponse
+        }
+        guard response.ok else {
+            throw CloudWorkerError.server(response.error ?? "Cloud worker activity request failed.")
+        }
+        return response
+    }
+
+    func clearActivity() async throws -> CloudWorkerStatus {
+        try await request(method: "DELETE", path: "v1/activity", body: Optional<CloudWorkerConfigUpdate>.none)
+    }
+
     // MARK: - Transport
 
     private func request<Body: Encodable>(
@@ -89,6 +107,27 @@ struct CloudWorkerClient {
         path: String,
         body: Body?
     ) async throws -> CloudWorkerStatus {
+        let data = try await perform(method: method, path: path, body: body)
+        let decoded: CloudWorkerResponse
+        do {
+            decoded = try Self.makeDecoder().decode(CloudWorkerResponse.self, from: data)
+        } catch {
+            throw CloudWorkerError.invalidResponse
+        }
+        guard decoded.ok else {
+            throw CloudWorkerError.server(decoded.error ?? "Cloud worker request failed.")
+        }
+        guard let status = decoded.status else {
+            throw CloudWorkerError.invalidResponse
+        }
+        return status
+    }
+
+    private func perform<Body: Encodable>(
+        method: String,
+        path: String,
+        body: Body?
+    ) async throws -> Data {
         let url = baseURL.appending(path: path)
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -150,9 +189,6 @@ struct CloudWorkerClient {
         guard (200..<300).contains(http.statusCode), decoded.ok else {
             throw CloudWorkerError.server(decoded.error ?? "Cloud worker request failed (HTTP \(http.statusCode)).")
         }
-        guard let status = decoded.status else {
-            throw CloudWorkerError.invalidResponse
-        }
-        return status
+        return data
     }
 }

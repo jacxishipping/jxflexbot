@@ -105,6 +105,26 @@ final class FlexbotModel {
     private(set) var cloudWorkerLastContactAt: Date?
     private(set) var cloudWorkerIsBusy = false
 
+    // MARK: - Activity state
+
+    private(set) var activityRecords: [ActivityRecord] = [] {
+        didSet {
+            store.saveActivityRecords(activityRecords)
+        }
+    }
+
+    private(set) var localActivityDays: [String: ActivityDayStats] = [:] {
+        didSet {
+            store.saveLocalActivityDays(localActivityDays)
+        }
+    }
+
+    private(set) var workerActivityDays: [String: ActivityDayStats] = [:] {
+        didSet {
+            store.saveWorkerActivityDays(workerActivityDays)
+        }
+    }
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -124,6 +144,10 @@ final class FlexbotModel {
     @ObservationIgnored private var cloudWorkerToken: String?
     @ObservationIgnored private var cloudWorkerPollTask: Task<Void, Never>?
     @ObservationIgnored private var cloudWorkerSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var syncedWorkerActivityRevision: Int?
+    @ObservationIgnored private var needsWorkerActivityClear = false
+    @ObservationIgnored private var isSyncingWorkerActivity = false
+    @ObservationIgnored private var pendingForcedActivitySync = false
 
     let scanInterval: TimeInterval = 2
 
@@ -161,6 +185,9 @@ final class FlexbotModel {
         self.telegramLastUpdateID = store.loadTelegramLastUpdateID()
         self.cloudWorkerURL = store.loadCloudWorkerURL() ?? ""
         self.cloudWorkerToken = store.loadCloudWorkerToken()
+        self.activityRecords = store.loadActivityRecords()
+        self.localActivityDays = store.loadLocalActivityDays()
+        self.workerActivityDays = store.loadWorkerActivityDays()
     }
 
     // MARK: - Derived state
@@ -528,6 +555,7 @@ final class FlexbotModel {
                 )
                 lastScanAt = Date()
                 scansCompleted += 1
+                bumpLocalActivity(scans: 1)
                 scanError = nil
                 await processOffers(simulated, now: scanStartedAt)
             } else {
@@ -541,6 +569,7 @@ final class FlexbotModel {
                 guard !Task.isCancelled, isScanning else { return }
                 lastScanAt = Date()
                 scansCompleted += 1
+                bumpLocalActivity(scans: 1)
                 scanError = nil
                 await processOffers(offers, now: scanStartedAt)
             }
@@ -628,6 +657,7 @@ final class FlexbotModel {
         for offer in offers {
             if seenOfferIDs.insert(offer.offerId).inserted {
                 offersSeen += 1
+                bumpLocalActivity(offersSeen: 1)
             }
             if registerOffer(offer, now: now) {
                 candidates.append(offer)
@@ -663,6 +693,7 @@ final class FlexbotModel {
             feed[index].reason = desiredReason
             feed[index].timestamp = now
             moveFeedItemToFront(at: index)
+            recordLocalActivity(offer, outcome: desiredOutcome, reason: desiredReason, timestamp: now)
         } else {
             feed.insert(
                 FeedItem(offer: offer, outcome: desiredOutcome, reason: desiredReason, timestamp: now),
@@ -671,12 +702,14 @@ final class FlexbotModel {
             if feed.count > 60 {
                 feed.removeLast(feed.count - 60)
             }
+            recordLocalActivity(offer, outcome: desiredOutcome, reason: desiredReason, timestamp: now)
         }
 
         guard desiredOutcome == .matched else { return false }
 
         if matchedOfferIDs.insert(offer.offerId).inserted {
             matchesFound += 1
+            bumpLocalActivity(matches: 1)
             sendTelegramAlert(kind: .matched, offer: offer)
         }
         return true
@@ -718,6 +751,8 @@ final class FlexbotModel {
             acceptedBlocks.insert(accepted, at: 0)
             blocksSecured += 1
             securedBlock = accepted
+            recordLocalActivity(offer, outcome: .accepted, reason: "Accepted automatically", timestamp: acceptedAt)
+            bumpLocalActivity(secured: 1, earnings: offer.pay, now: acceptedAt)
             sendTelegramAlert(kind: .accepted, offer: offer)
             haltScanning()
         } catch {
@@ -732,6 +767,7 @@ final class FlexbotModel {
                     item.reason = "CAPTCHA: \(message)"
                     item.timestamp = Date()
                 }
+                recordLocalActivity(offer, outcome: .failed, reason: "CAPTCHA: \(message)", timestamp: Date())
                 scanError = message
                 sendTelegramMissedAlert(offer, reason: message)
                 haltScanning()
@@ -744,6 +780,7 @@ final class FlexbotModel {
                 item.reason = "Accept failed: \(message)"
                 item.timestamp = Date()
             }
+            recordLocalActivity(offer, outcome: .failed, reason: "Accept failed: \(message)", timestamp: Date())
 
             if let apiError = error as? FlexAPIError {
                 switch apiError {
@@ -1897,8 +1934,21 @@ final class FlexbotModel {
         cloudWorkerStatus = status
         cloudWorkerLastContactAt = Date()
         cloudWorkerError = nil
+        if let dailyStats = status.dailyStats {
+            workerActivityDays = dailyStats
+        }
         if let accepted = status.lastAccepted {
             mergeCloudWorkerAccepted(accepted)
+        }
+        if let revision = status.activityRevision {
+            if syncedWorkerActivityRevision != revision {
+                requestWorkerActivitySync(force: true)
+            }
+        } else if syncedWorkerActivityRevision == nil {
+            requestWorkerActivitySync(force: true)
+        }
+        if needsWorkerActivityClear {
+            requestWorkerActivitySync(force: true)
         }
     }
 
@@ -1923,6 +1973,10 @@ final class FlexbotModel {
         cloudWorkerStatus = nil
         cloudWorkerLastContactAt = nil
         cloudWorkerError = nil
+        syncedWorkerActivityRevision = nil
+        needsWorkerActivityClear = false
+        pendingForcedActivitySync = false
+        isSyncingWorkerActivity = false
         store.saveCloudWorkerURL(nil)
         store.clearCloudWorkerToken()
         refreshTelegramPolling()
@@ -1935,6 +1989,168 @@ final class FlexbotModel {
         if let client {
             Task { _ = try? await client.unpair() }
         }
+    }
+
+    // MARK: - Activity and earnings
+
+    var todayActivitySummary: ActivitySummary {
+        ActivitySummaryCalculator.todaySummary(
+            localDays: localActivityDays,
+            workerDays: workerActivityDays
+        )
+    }
+
+    var weekActivitySummary: ActivitySummary {
+        ActivitySummaryCalculator.weekSummary(
+            localDays: localActivityDays,
+            workerDays: workerActivityDays
+        )
+    }
+
+    var hasAnyActivityHistory: Bool {
+        !activityRecords.isEmpty
+            || !localActivityDays.isEmpty
+            || !workerActivityDays.isEmpty
+            || !acceptedBlocks.isEmpty
+    }
+
+    func filteredActivityRecords(date: ActivityDateFilter, outcome: OfferOutcome?) -> [ActivityRecord] {
+        ActivityFilter.filter(activityRecords, date: date, outcome: outcome)
+    }
+
+    func refreshActivityFromWorker() async {
+        guard isCloudWorkerPaired else { return }
+        await fetchCloudWorkerStatusOnce()
+        if cloudWorkerError == nil {
+            requestWorkerActivitySync(force: true)
+        }
+    }
+
+    func clearActivityHistory() async {
+        activityRecords = []
+        localActivityDays = [:]
+        workerActivityDays = [:]
+        acceptedBlocks = []
+        securedBlock = nil
+        blocksSecured = 0
+        syncedWorkerActivityRevision = nil
+
+        guard let client = cloudWorkerClient() else { return }
+        do {
+            let status = try await client.clearActivity()
+            guard isCloudWorkerPaired else { return }
+            needsWorkerActivityClear = false
+            cloudWorkerError = nil
+            cloudWorkerFeedback = "History cleared on this phone and the cloud worker."
+            syncedWorkerActivityRevision = status.activityRevision
+            applyCloudWorkerStatus(status)
+        } catch {
+            needsWorkerActivityClear = true
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+    }
+
+    private func requestWorkerActivitySync(force: Bool = false) {
+        guard isCloudWorkerPaired else { return }
+        if force {
+            pendingForcedActivitySync = true
+        }
+        guard !isSyncingWorkerActivity else { return }
+        isSyncingWorkerActivity = true
+        Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.pendingForcedActivitySync = false
+                await self.syncWorkerActivityHistory()
+            } while self.pendingForcedActivitySync && self.isCloudWorkerPaired && !Task.isCancelled
+            self.isSyncingWorkerActivity = false
+        }
+    }
+
+    private func syncWorkerActivityHistory() async {
+        guard isCloudWorkerPaired, let client = cloudWorkerClient() else { return }
+
+        if needsWorkerActivityClear {
+            do {
+                let status = try await client.clearActivity()
+                guard isCloudWorkerPaired else { return }
+                needsWorkerActivityClear = false
+                syncedWorkerActivityRevision = status.activityRevision
+                applyCloudWorkerStatus(status)
+            } catch {
+                return
+            }
+        }
+
+        do {
+            let response = try await client.fetchActivity()
+            guard isCloudWorkerPaired, response.ok else { return }
+            let remote = response.records ?? []
+            let local = activityRecords.filter { !$0.isFromWorker }
+            let merged = (remote + local).sorted { $0.timestamp > $1.timestamp }
+            activityRecords = Array(merged.prefix(1000))
+            if let revision = response.revision {
+                syncedWorkerActivityRevision = revision
+            }
+        } catch {
+            // Keep cached history; the status poll will retry when the worker is reachable.
+        }
+    }
+
+    private func recordLocalActivity(
+        _ offer: BlockOffer,
+        outcome: OfferOutcome,
+        reason: String,
+        timestamp: Date
+    ) {
+        let id = ActivityRecord.deviceID(offerId: offer.offerId)
+        if let index = activityRecords.firstIndex(where: { $0.id == id }) {
+            if activityRecords[index].outcome == outcome && activityRecords[index].reason == reason {
+                return
+            }
+            activityRecords.remove(at: index)
+        }
+        let record = ActivityRecord(
+            id: id,
+            offer: offer,
+            outcome: outcome,
+            reason: reason,
+            timestamp: timestamp
+        )
+        activityRecords.insert(record, at: 0)
+        if activityRecords.count > 1000 {
+            activityRecords.removeLast(activityRecords.count - 1000)
+        }
+    }
+
+    private func bumpLocalActivity(
+        scans: Int = 0,
+        offersSeen: Int = 0,
+        matches: Int = 0,
+        secured: Int = 0,
+        earnings: Double = 0,
+        now: Date = Date()
+    ) {
+        guard scans != 0 || offersSeen != 0 || matches != 0 || secured != 0 || earnings != 0 else {
+            return
+        }
+        var days = localActivityDays
+        let key = ActivitySummaryCalculator.dayKey(for: now)
+        var stats = days[key] ?? ActivityDayStats()
+        stats.scans += scans
+        stats.offersSeen += offersSeen
+        stats.matches += matches
+        stats.secured += secured
+        stats.earnings += earnings
+        days[key] = stats
+        let calendar = Calendar.current
+        if let cutoffDate = calendar.date(byAdding: .day, value: -60, to: now) {
+            let cutoff = ActivitySummaryCalculator.dayKey(for: cutoffDate, calendar: calendar)
+            for existing in days.keys where existing < cutoff {
+                days.removeValue(forKey: existing)
+            }
+        }
+        localActivityDays = days
     }
 
     // MARK: - Filters and warehouses
