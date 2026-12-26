@@ -1243,6 +1243,7 @@ final class FlexbotModel {
         telegramLastError = nil
         telegramFeedback = "Bot token saved securely."
         refreshTelegramPolling()
+        syncCloudWorkerTelegramIfPaired()
         return nil
     }
 
@@ -1253,6 +1254,7 @@ final class FlexbotModel {
             telegramBotUsername = nil
             telegramLastVerifiedAt = nil
             refreshTelegramPolling()
+            syncCloudWorkerTelegramIfPaired()
         } else {
             telegramLastError = "Couldn't remove the bot token from this device's Keychain."
         }
