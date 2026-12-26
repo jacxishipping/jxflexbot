@@ -1,0 +1,22 @@
+project:
+    id: 4c9ffd8a-1f85-44d3-a113-fa1ea5bcc030
+session:
+    idle_timeout_seconds: 1800
+build:
+    framework: ios
+    profiles:
+        preview:
+            ios:
+                app_id: 8a71108f-7410-47dc-bb00-e74a9b3f7428
+                build_commands:
+                    - xcodebuild -project 'Flexbot.xcodeproj' -scheme 'Flexbot' -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build
+                output_path: build/Build/Products/Debug-iphonesimulator/*.app
+pr_review:
+    enabled: true
+    build:
+        kind: revyl
+        profile: preview
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl
