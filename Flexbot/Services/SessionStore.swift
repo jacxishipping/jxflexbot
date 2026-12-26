@@ -53,8 +53,15 @@ struct SessionStore {
     func saveSession(_ session: AccountSession) -> Bool {
         guard let data = try? JSONEncoder().encode(session) else { return false }
 
-        let deleteQuery = keychainBaseQuery
-        SecItemDelete(deleteQuery as CFDictionary)
+        let updates: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(keychainBaseQuery as CFDictionary, updates as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        guard updateStatus == errSecItemNotFound else { return false }
 
         var addQuery = keychainBaseQuery
         addQuery[kSecValueData as String] = data

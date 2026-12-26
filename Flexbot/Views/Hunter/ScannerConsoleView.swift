@@ -42,7 +42,7 @@ struct ScannerConsoleView: View {
                 : "Sending the accept to Amazon Flex now."
         }
         if model.isScanning {
-            return "\(model.modeTitle) · Checking every \(Int(model.scanInterval)) seconds."
+            return "\(model.modeTitle) · Checking every \(Int(model.scanInterval)) seconds while Flexbot remains open."
         }
         if model.isHuntingPaused {
             return "Flexbot is paused. Resume whenever you're ready."
@@ -232,6 +232,11 @@ struct ScannerConsoleView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Edit filters. \(model.filters.minPayText) minimum pay, \(model.filters.durationText) minimum length, \(model.filters.timeWindowText), \(warehouseSummary).")
+
+            Text("Hunting and Telegram control pause when Flexbot moves to the background.")
+                .font(.flexBody(11))
+                .foregroundStyle(FlexbotTheme.faintInk)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .flexPanel()

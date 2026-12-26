@@ -398,7 +398,22 @@ struct CaptchaSolverClient {
     }
 }
 
+private final class CaptchaImageRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(
+            request.url.map(CaptchaImageLoader.isAllowedAmazonURL) == true ? request : nil
+        )
+    }
+}
+
 enum CaptchaImageLoader {
+    private static let redirectPolicy = CaptchaImageRedirectPolicy()
     private static let imageSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
@@ -406,8 +421,16 @@ enum CaptchaImageLoader {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: redirectPolicy, delegateQueue: nil)
     }()
+
+    static func isAllowedAmazonURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "amazon.com" || host.hasSuffix(".amazon.com")
+    }
 
     /// Ensures an image CAPTCHA has base64 image data ready for the solver.
     static func prepare(_ challenge: CaptchaChallenge, cookieHeader: String?) async throws -> CaptchaChallenge {
@@ -430,8 +453,7 @@ enum CaptchaImageLoader {
         }
 
         guard let url = URL(string: source, relativeTo: challenge.pageURL)?.absoluteURL,
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+              Self.isAllowedAmazonURL(url) else {
             throw CaptchaSolverError.imageUnavailable
         }
 
@@ -455,7 +477,8 @@ enum CaptchaImageLoader {
             }
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
-                  !data.isEmpty else {
+                  !data.isEmpty,
+                  data.count <= 10_000_000 else {
                 throw CaptchaSolverError.invalidResponse
             }
             return challenge.withImageBase64(data.base64EncodedString())

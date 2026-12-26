@@ -268,6 +268,11 @@ struct SessionStoreTests {
         #expect(store.saveSession(session))
         #expect(store.loadSession() == session)
 
+        var refreshed = session
+        refreshed.accessToken = "refreshed-access-token"
+        #expect(store.saveSession(refreshed))
+        #expect(store.loadSession() == refreshed)
+
         store.clearSession()
         #expect(store.loadSession() == nil)
     }
@@ -293,5 +298,34 @@ struct SessionStoreTests {
 
         store.saveCaptchaStats(stats)
         #expect(store.loadCaptchaStats() == stats)
+    }
+}
+
+@Suite("Flexbot lifecycle")
+struct FlexbotLifecycleTests {
+    @MainActor
+    @Test func movingToBackgroundPausesDemoHunt() {
+        let suite = "FlexbotTests.Lifecycle.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let store = SessionStore(
+            defaults: defaults,
+            keychainService: "com.organizationName.Flexbot.tests.\(UUID().uuidString)"
+        )
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            store.clearSession()
+        }
+
+        let model = FlexbotModel(store: store)
+        model.setAppActive(true)
+        model.startScanning()
+        #expect(model.isScanning)
+
+        model.setAppActive(false)
+        #expect(!model.isScanning)
+        #expect(model.isHuntingPaused)
+        #expect(model.scanError?.contains("background") == true)
+        model.stopScanning()
     }
 }

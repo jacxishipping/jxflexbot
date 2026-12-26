@@ -9,6 +9,7 @@ struct TelegramPanel: View {
     @Environment(FlexbotModel.self) private var model
 
     @State private var chatIDDraft = ""
+    @State private var tokenDraft = ""
     @State private var didLoadDraft = false
     @State private var showDisconnectConfirmation = false
 
@@ -84,7 +85,7 @@ struct TelegramPanel: View {
                 Text("Telegram bot")
                     .font(.flexTitle(16, weight: .semibold))
                     .foregroundStyle(FlexbotTheme.ink)
-                Text("Control Flexbot and receive instant block alerts in Telegram.")
+                Text("Control Flexbot and receive block alerts while the app is open.")
                     .font(.flexBody(12))
                     .foregroundStyle(FlexbotTheme.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
@@ -128,12 +129,45 @@ struct TelegramPanel: View {
                         tint: model.isTelegramTokenConfigured ? FlexbotTheme.mint : FlexbotTheme.amber
                     )
                 }
-                Text("Your bot token is kept in this device's Keychain and is never shown in Settings.")
+                SecureField("Paste bot token from @BotFather", text: $tokenDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .background(
+                        FlexbotTheme.surfaceRaised,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(FlexbotTheme.hairline, lineWidth: 1)
+                    }
+                    .accessibilityLabel("Telegram bot token")
+
+                HStack(spacing: 8) {
+                    Button("Save token") {
+                        if model.updateTelegramToken(tokenDraft) == nil {
+                            tokenDraft = ""
+                        }
+                    }
+                    .buttonStyle(FlexChipButtonStyle())
+
+                    if model.isTelegramTokenConfigured {
+                        Button("Remove token") {
+                            model.clearTelegramToken()
+                            tokenDraft = ""
+                        }
+                        .font(.flexBody(12, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.coral)
+                    }
+                }
+
+                Text("The token is stored only in this device's Keychain and is not bundled with the app.")
                     .font(.flexBody(12))
                     .foregroundStyle(FlexbotTheme.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.isTelegramTokenConfigured {
-                    Text("Add your bot token through Flexbot's secure key entry, then run Flexbot again.")
+                    Text("Save your bot token before detecting or linking a chat.")
                         .font(.flexBody(12, weight: .medium))
                         .foregroundStyle(FlexbotTheme.amber)
                         .fixedSize(horizontal: false, vertical: true)
@@ -285,6 +319,10 @@ struct TelegramPanel: View {
             Text("Alerts include inline Pause and Resume buttons when a block is matched, accepted or missed.")
                 .font(.flexBody(12))
                 .foregroundStyle(FlexbotTheme.faintInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Telegram control and alerts require Flexbot to remain active in the foreground.")
+                .font(.flexBody(12, weight: .medium))
+                .foregroundStyle(FlexbotTheme.amber)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

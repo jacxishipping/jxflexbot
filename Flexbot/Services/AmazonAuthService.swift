@@ -12,6 +12,7 @@ enum AmazonAuthError: LocalizedError, Equatable {
     case registrationFailed(String)
     case network(String)
     case sessionExpired
+    case persistenceFailed
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,8 @@ enum AmazonAuthError: LocalizedError, Equatable {
             message
         case .sessionExpired:
             "Your Amazon session expired. Reconnect your account in Settings."
+        case .persistenceFailed:
+            "Flexbot couldn't securely save your Amazon session. Check device storage and try again."
         }
     }
 }

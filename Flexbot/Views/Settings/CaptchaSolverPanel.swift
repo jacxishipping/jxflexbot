@@ -9,6 +9,7 @@ struct CaptchaSolverPanel: View {
     @Environment(FlexbotModel.self) private var model
 
     @State private var urlDraft = ""
+    @State private var apiKeyDraft = ""
     @State private var didLoadDraft = false
 
     private var isConfigured: Bool {
@@ -125,16 +126,54 @@ struct CaptchaSolverPanel: View {
                 )
             }
 
-            Text("Your solver API key is kept in this device's Keychain and is never shown in Settings.")
+            SecureField("Paste solver API key", text: $apiKeyDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .background(
+                        FlexbotTheme.surfaceRaised,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(FlexbotTheme.hairline, lineWidth: 1)
+                    }
+                    .accessibilityLabel("CAPTCHA solver API key")
+
+            HStack(spacing: 8) {
+                    Button("Save key") {
+                        if model.updateCaptchaSolverAPIKey(apiKeyDraft) == nil {
+                            apiKeyDraft = ""
+                        }
+                    }
+                    .buttonStyle(FlexChipButtonStyle())
+
+                    if isConfigured {
+                        Button("Remove key") {
+                            model.clearCaptchaSolverAPIKey()
+                        }
+                        .font(.flexBody(12, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.coral)
+                    }
+            }
+
+            Text("The key is stored only in this device's Keychain and is never bundled with the app.")
                 .font(.flexBody(12))
                 .foregroundStyle(FlexbotTheme.faintInk)
                 .fixedSize(horizontal: false, vertical: true)
 
             if !isConfigured {
-                Text("Add your solver API key through Flexbot's secure key entry, then run Flexbot again.")
+                    Text("Add a key before enabling automatic CAPTCHA solving.")
                     .font(.flexBody(12, weight: .medium))
                     .foregroundStyle(FlexbotTheme.amber)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let feedback = model.captchaConfigFeedback {
+                    Text(feedback)
+                        .font(.flexBody(12, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.mint)
             }
 
             Link("Get a 2Captcha key", destination: URL(string: "https://2captcha.com/enterpage")!)

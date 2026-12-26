@@ -17,12 +17,20 @@ final class FlexbotUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testDemoHuntCanStartAndStop() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        XCTAssertTrue(app.staticTexts["Ready to hunt"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Demo Mode"].exists)
+
+        let startButton = app.buttons["Start hunting"]
+        XCTAssertTrue(startButton.waitForExistence(timeout: 5))
+        startButton.tap()
+
+        XCTAssertTrue(app.staticTexts["You got the block."].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Hunt again"].waitForExistence(timeout: 5))
     }
 
     @MainActor

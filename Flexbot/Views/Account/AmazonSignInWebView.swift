@@ -184,7 +184,7 @@ struct AmazonSignInWebView: UIViewRepresentable {
             await withCheckedContinuation { continuation in
                 webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                     let header = cookies
-                        .filter { $0.domain.contains("amazon.com") }
+                        .filter { Self.isAmazonCookieDomain($0.domain) }
                         .map { "\($0.name)=\($0.value)" }
                         .joined(separator: "; ")
                     continuation.resume(returning: header)
@@ -265,11 +265,19 @@ struct AmazonSignInWebView: UIViewRepresentable {
             return nil
         }
 
+        private static func isAmazonCookieDomain(_ rawDomain: String) -> Bool {
+            var domain = rawDomain.lowercased()
+            if domain.hasPrefix(".") {
+                domain.removeFirst()
+            }
+            return domain == "amazon.com" || domain.hasSuffix(".amazon.com")
+        }
+
         private func captureCookies(from webView: WKWebView, token: String) {
             parent.onLoadingChange(false)
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 let header = cookies
-                    .filter { $0.domain.contains("amazon.com") }
+                    .filter { Self.isAmazonCookieDomain($0.domain) }
                     .map { "\($0.name)=\($0.value)" }
                     .joined(separator: "; ")
 

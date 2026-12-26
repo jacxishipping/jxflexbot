@@ -198,6 +198,11 @@ struct AccountView: View {
                     .foregroundStyle(FlexbotTheme.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
 
+                Text("Live hunting uses Amazon Flex device endpoints that may change without notice. If they stop working, reconnecting in Settings may be required.")
+                    .font(.flexBody(12))
+                    .foregroundStyle(FlexbotTheme.faintInk)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Button {
                     showSignIn = true
                 } label: {

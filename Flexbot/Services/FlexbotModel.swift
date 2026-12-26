@@ -84,6 +84,7 @@ final class FlexbotModel {
     private(set) var pendingCaptcha: PendingCaptcha?
     var captchaAlertMessage: String?
     var captchaConfigError: String?
+    var captchaConfigFeedback: String?
 
     // MARK: - Telegram state
 
@@ -102,6 +103,7 @@ final class FlexbotModel {
     @ObservationIgnored private var demoGenerator: DemoOfferGenerator
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var isPreparingLiveScan = false
+    @ObservationIgnored private var liveScanPreparationTask: Task<Void, Never>?
     @ObservationIgnored private var scanDelayAfterRateLimit: TimeInterval?
     @ObservationIgnored private var seenOfferIDs: Set<String> = []
     @ObservationIgnored private var matchedOfferIDs: Set<String> = []
@@ -286,10 +288,13 @@ final class FlexbotModel {
         if !demoMode && liveWarehouses.isEmpty {
             // Load eligible warehouses before the first live scan.
             isPreparingLiveScan = true
-            Task { [weak self] in
+            liveScanPreparationTask?.cancel()
+            liveScanPreparationTask = Task { [weak self] in
                 guard let self else { return }
                 await self.refreshWarehouses()
+                guard !Task.isCancelled else { return }
                 self.isPreparingLiveScan = false
+                self.liveScanPreparationTask = nil
                 guard self.isConnected, self.warehouseLoadError == nil else {
                     self.scanError = self.warehouseLoadError ?? "Couldn't load your Amazon Flex warehouses. Try again from Settings."
                     return
@@ -302,6 +307,23 @@ final class FlexbotModel {
         beginScanLoop(resetSession: resetSession)
     }
 
+    private func pauseForBackground() {
+        isHuntingPaused = true
+        isScanning = false
+        isAccepting = false
+        acceptingOfferID = nil
+        nextScanAt = nil
+        scanDelayAfterRateLimit = nil
+        if captchaPhase.isBusy {
+            captchaPhase = .idle
+        }
+        liveScanPreparationTask?.cancel()
+        liveScanPreparationTask = nil
+        isPreparingLiveScan = false
+        scanTask?.cancel()
+        scanTask = nil
+    }
+
     /// Pauses hunting while keeping the current hunt's feed and counters.
     func pauseHunting() {
         guard isScanning, !isAccepting else { return }
@@ -312,6 +334,9 @@ final class FlexbotModel {
         if captchaPhase.isBusy {
             captchaPhase = .idle
         }
+        liveScanPreparationTask?.cancel()
+        liveScanPreparationTask = nil
+        isPreparingLiveScan = false
         scanTask?.cancel()
         scanTask = nil
     }
@@ -454,8 +479,10 @@ final class FlexbotModel {
         } catch let error as FlexAPIError {
             if case .unauthorized = error {
                 let refreshed = try await authService.refresh(session)
+                guard store.saveSession(refreshed) else {
+                    throw AmazonAuthError.persistenceFailed
+                }
                 accountSession = refreshed
-                store.saveSession(refreshed)
                 return try await operation(refreshed)
             }
             throw error
@@ -1041,7 +1068,38 @@ final class FlexbotModel {
     func setAppActive(_ active: Bool) {
         guard active != isAppActive else { return }
         isAppActive = active
+        if !active {
+            if isScanning || isPreparingLiveScan || isAccepting {
+                pauseForBackground()
+                scanError = "Hunting paused because Flexbot moved to the background. Keep the app open while hunting."
+            }
+        }
         refreshTelegramPolling()
+    }
+
+    @discardableResult
+    func updateCaptchaSolverAPIKey(_ raw: String) -> String? {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            captchaConfigError = "Enter the CAPTCHA solver API key."
+            return captchaConfigError
+        }
+        guard ApiKeyManager.shared.set(key: CaptchaSolverClient.apiKeyName, value: key) else {
+            captchaConfigError = "Couldn't save the API key in this device's Keychain."
+            return captchaConfigError
+        }
+        captchaConfigError = nil
+        captchaConfigFeedback = "API key saved securely."
+        return nil
+    }
+
+    func clearCaptchaSolverAPIKey() {
+        if ApiKeyManager.shared.delete(key: CaptchaSolverClient.apiKeyName) {
+            captchaConfigError = nil
+            captchaConfigFeedback = "API key removed."
+        } else {
+            captchaConfigError = "Couldn't remove the API key from this device's Keychain."
+        }
     }
 
     func updateTelegramChatID(_ raw: String) -> String? {
@@ -1055,6 +1113,35 @@ final class FlexbotModel {
         telegramLastError = nil
         telegramFeedback = "Chat ID saved. Send a test message to confirm."
         return nil
+    }
+
+    @discardableResult
+    func updateTelegramToken(_ raw: String) -> String? {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            telegramLastError = "Enter the Telegram bot token."
+            return telegramLastError
+        }
+        guard ApiKeyManager.shared.set(key: TelegramBotClient.tokenKey, value: token) else {
+            telegramLastError = "Couldn't save the bot token in this device's Keychain."
+            return telegramLastError
+        }
+        telegramLastError = nil
+        telegramFeedback = "Bot token saved securely."
+        refreshTelegramPolling()
+        return nil
+    }
+
+    func clearTelegramToken() {
+        if ApiKeyManager.shared.delete(key: TelegramBotClient.tokenKey) {
+            telegramLastError = nil
+            telegramFeedback = "Bot token removed."
+            telegramBotUsername = nil
+            telegramLastVerifiedAt = nil
+            refreshTelegramPolling()
+        } else {
+            telegramLastError = "Couldn't remove the bot token from this device's Keychain."
+        }
     }
 
     func clearTelegramLink() {
@@ -1503,8 +1590,10 @@ final class FlexbotModel {
         if isScanning || isHuntingPaused {
             stopScanning()
         }
+        guard store.saveSession(session) else {
+            throw AmazonAuthError.persistenceFailed
+        }
         accountSession = session
-        store.saveSession(session)
         demoMode = false
         scanError = nil
         captchaAlertMessage = nil

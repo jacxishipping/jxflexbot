@@ -53,6 +53,14 @@ struct CaptchaSolverTests {
         }
     }
 
+    @Test func captchaImageURLPolicyAllowsOnlyHTTPSAmazonHosts() {
+        #expect(CaptchaImageLoader.isAllowedAmazonURL(URL(string: "https://www.amazon.com/captcha.png")!))
+        #expect(CaptchaImageLoader.isAllowedAmazonURL(URL(string: "https://images-na.ssl-images-amazon.com/captcha.png")!))
+        #expect(!CaptchaImageLoader.isAllowedAmazonURL(URL(string: "http://www.amazon.com/captcha.png")!))
+        #expect(!CaptchaImageLoader.isAllowedAmazonURL(URL(string: "https://evilamazon.com/captcha.png")!))
+        #expect(!CaptchaImageLoader.isAllowedAmazonURL(URL(string: "https://amazon.com.evil.test/captcha.png")!))
+    }
+
     @Test func arkoseChallengeBuildsFunCaptchaTaskWithSiteKeyAndBlob() throws {
         let challenge = CaptchaChallenge(
             kind: .arkose,
