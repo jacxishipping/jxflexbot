@@ -1,0 +1,22 @@
+project:
+    id: ab1aa2e4-ed8e-4477-93d6-6701ccca3321
+session:
+    idle_timeout_seconds: 1800
+build:
+    framework: android
+    profiles:
+        preview:
+            android:
+                app_id: 91313864-8f10-48a8-8d9c-2cae855705aa
+                build_commands:
+                    - sh ./gradlew testDebugUnitTest assembleDebug
+                output_path: app/build/outputs/apk/debug/app-debug.apk
+pr_review:
+    enabled: true
+    build:
+        kind: revyl
+        profile: preview
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl
