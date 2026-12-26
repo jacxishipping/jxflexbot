@@ -188,4 +188,55 @@ struct ActivityTests {
         #expect(store.loadLocalActivityDays() == local)
         #expect(store.loadWorkerActivityDays() == worker)
     }
+
+    @Test func csvExportUsesFilteredRecordsAndEscapesFields() throws {
+        let calendar = activityCalendar()
+        let now = activityDate(day: 17, hour: 12)
+        let acceptedOffer = activityOffer(id: "offer-1", pay: 92)
+        let skippedOffer = activityOffer(id: "offer-2", pay: 58)
+
+        let records = [
+            ActivityRecord(
+                id: ActivityRecord.deviceID(offerId: "offer-1"),
+                offer: acceptedOffer,
+                outcome: .accepted,
+                reason: "Accepted automatically",
+                timestamp: activityDate(day: 17, hour: 11)
+            ),
+            ActivityRecord(
+                id: ActivityRecord.workerID(offerId: "offer-2"),
+                offer: skippedOffer,
+                outcome: .skipped,
+                reason: "Skipped, \"too cheap\"\ncheck again",
+                timestamp: activityDate(day: 17, hour: 10)
+            )
+        ]
+
+        let filtered = ActivityFilter.filter(
+            records,
+            date: .today,
+            outcome: .accepted,
+            now: now,
+            calendar: calendar
+        )
+        let csv = ActivityCSVExporter.csv(records: filtered)
+        let lines = csv.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(lines[0] == ActivityCSVExporter.header)
+        #expect(csv.contains("Accepted"))
+        #expect(csv.contains("92.00"))
+        #expect(csv.contains("DLV2 · North Valley Station"))
+        #expect(!csv.contains("Skipped"))
+        #expect(!csv.contains("offer-2"))
+        #expect(lines.filter { !$0.isEmpty }.count == 2)
+
+        let allCSV = ActivityCSVExporter.csv(records: records)
+        #expect(allCSV.contains("\"Skipped, \"\"too cheap\"\"\ncheck again\""))
+
+        let fileURL = try ActivityCSVExporter.write(records: Array(records.prefix(1)))
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        #expect(fileURL.lastPathComponent.hasPrefix("flexbot-activity-"))
+        #expect(fileURL.pathExtension == "csv")
+        let contents = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(contents == ActivityCSVExporter.csv(records: Array(records.prefix(1))))
+    }
 }

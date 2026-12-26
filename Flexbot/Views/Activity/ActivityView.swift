@@ -14,6 +14,11 @@ struct ActivityView: View {
     @State private var pickedDate = Date()
     @State private var showClearConfirmation = false
     @State private var selectedRecord: ActivityRecord?
+    @State private var isExporting = false
+    @State private var shareFile: ShareFile?
+    @State private var exportNoticeTitle = ""
+    @State private var exportNoticeMessage = ""
+    @State private var showExportNotice = false
 
     private var filteredRecords: [ActivityRecord] {
         model.filteredActivityRecords(date: dateFilter, outcome: outcomeFilter)
@@ -55,7 +60,23 @@ struct ActivityView: View {
             .navigationTitle("Activity")
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        exportFilteredRecords()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isExporting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(isExporting ? "Exporting" : "Export")
+                        }
+                    }
+                    .font(.flexBody(14, weight: .semibold))
+                    .disabled(isExporting)
+                    .accessibilityLabel("Export activity as CSV")
+                    .accessibilityHint("Creates a CSV of the currently shown blocks and opens the share sheet.")
+
                     Button("Clear") {
                         showClearConfirmation = true
                     }
@@ -72,6 +93,14 @@ struct ActivityView: View {
             }
             .sheet(isPresented: $showDatePicker) {
                 datePickerSheet
+            }
+            .sheet(item: $shareFile, onDismiss: cleanupShareFile) { file in
+                ShareSheet(items: [file.url])
+            }
+            .alert(exportNoticeTitle, isPresented: $showExportNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(exportNoticeMessage)
             }
             .confirmationDialog(
                 "Clear history?",
@@ -281,6 +310,41 @@ struct ActivityView: View {
         Label(title, systemImage: selected ? "checkmark" : "circle")
     }
 
+    private func exportFilteredRecords() {
+        guard !isExporting else { return }
+        let records = filteredRecords
+        guard !records.isEmpty else {
+            exportNoticeTitle = "Nothing to export"
+            exportNoticeMessage = model.activityRecords.isEmpty
+                ? "No blocks have been recorded yet. Once Flexbot sees blocks, you can export them here."
+                : "No blocks match the current date and outcome filters. Try another filter, then export again."
+            showExportNotice = true
+            return
+        }
+
+        isExporting = true
+        Task { @MainActor in
+            await Task.yield()
+            do {
+                let url = try ActivityCSVExporter.write(records: records)
+                isExporting = false
+                shareFile = ShareFile(url: url)
+            } catch {
+                isExporting = false
+                exportNoticeTitle = "Export failed"
+                exportNoticeMessage = "Couldn't prepare the CSV file. \(error.localizedDescription)"
+                showExportNotice = true
+            }
+        }
+    }
+
+    private func cleanupShareFile() {
+        if let url = shareFile?.url {
+            try? FileManager.default.removeItem(at: url)
+        }
+        shareFile = nil
+    }
+
     private var datePickerSheet: some View {
         NavigationStack {
             ZStack {
@@ -328,6 +392,11 @@ struct ActivityView: View {
         }
         .preferredColorScheme(.dark)
     }
+}
+
+private struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 private struct ActivityDayGroup: Identifiable {
