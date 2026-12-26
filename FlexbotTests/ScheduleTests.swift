@@ -108,6 +108,91 @@ struct ScheduleTests {
         #expect(schedule.pauseReason(at: scheduleDate(day: 15, hour: 3), calendar: calendar) == nil)
     }
 
+    @Test func weekCalendarStartsOnMondayAndFiltersAcceptedBlocksByDay() {
+        let calendar = scheduleCalendar()
+        // Wednesday June 17, 2026.
+        let wednesday = scheduleDate(day: 17, hour: 12)
+        let monday = WeekCalendar.mondayStart(of: wednesday, calendar: calendar)
+        #expect(monday == scheduleDate(day: 15, hour: 0))
+
+        let days = WeekCalendar.weekDays(containing: wednesday, calendar: calendar)
+        #expect(days.count == 7)
+        #expect(days.first == scheduleDate(day: 15, hour: 0))
+        #expect(days.last == scheduleDate(day: 21, hour: 0))
+
+        let offerStart = scheduleDate(day: 18, hour: 10)
+        let offer = BlockOffer(
+            offerId: "calendar-offer",
+            warehouseId: "dlv2",
+            warehouseName: "DLV2",
+            locationDetail: nil,
+            pay: 92,
+            currencyCode: "USD",
+            startTime: offerStart,
+            endTime: offerStart.addingTimeInterval(4 * 60 * 60),
+            isSurge: false,
+            receivedAt: scheduleDate(day: 17, hour: 12),
+            source: .live
+        )
+        let accepted = ActivityRecord(
+            id: ActivityRecord.deviceID(offerId: "calendar-offer"),
+            offer: offer,
+            outcome: .accepted,
+            reason: "Accepted automatically",
+            timestamp: offerStart
+        )
+        let skipped = ActivityRecord(
+            id: ActivityRecord.deviceID(offerId: "skipped-offer"),
+            offer: offer,
+            outcome: .skipped,
+            reason: "Below $70 minimum",
+            timestamp: offerStart
+        )
+
+        let dayBlocks = WeekCalendar.blocks(
+            on: scheduleDate(day: 18, hour: 0),
+            from: [accepted, skipped],
+            calendar: calendar
+        )
+        #expect(dayBlocks.map(\.id) == [accepted.id])
+        #expect(
+            WeekCalendar.blocks(
+                on: scheduleDate(day: 19, hour: 0),
+                from: [accepted],
+                calendar: calendar
+            ).isEmpty
+        )
+    }
+
+    @Test func scheduleTimelineSegmentsCoverOvernightAndQuietHours() {
+        let allDay = DaySchedule.timelineSegments(start: 0, end: 0)
+        #expect(allDay == [CalendarTimelineSegment(startFraction: 0, lengthFraction: 1)])
+
+        let daytime = DaySchedule.timelineSegments(start: 6 * 60, end: 22 * 60)
+        #expect(daytime.count == 1)
+        #expect(daytime[0].startFraction == 0.25)
+        #expect(abs(daytime[0].lengthFraction - (16.0 / 24.0)) < 0.0001)
+
+        let overnight = DaySchedule.timelineSegments(start: 22 * 60, end: 6 * 60)
+        #expect(overnight.count == 2)
+        #expect(abs(overnight[0].startFraction - (22.0 / 24.0)) < 0.0001)
+        #expect(abs(overnight[0].lengthFraction - (2.0 / 24.0)) < 0.0001)
+        #expect(overnight[1].startFraction == 0)
+        #expect(overnight[1].lengthFraction == 0.25)
+
+        let day = DaySchedule(
+            isEnabled: true,
+            startMinutes: 6 * 60,
+            endMinutes: 22 * 60,
+            quietHoursEnabled: true,
+            quietStartMinutes: 12 * 60,
+            quietEndMinutes: 13 * 60
+        )
+        #expect(day.scanningTimelineSegments.count == 1)
+        #expect(day.quietTimelineSegments.count == 1)
+        #expect(abs(day.quietTimelineSegments[0].startFraction - 0.5) < 0.0001)
+    }
+
     @Test func sessionStorePersistsScheduleSnoozeAndDigest() {
         let suite = "FlexbotTests.Schedule.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

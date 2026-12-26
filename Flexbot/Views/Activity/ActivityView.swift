@@ -20,6 +20,7 @@ struct ActivityView: View {
     @State private var exportNoticeMessage = ""
     @State private var showExportNotice = false
     @State private var showGoalEditor = false
+    @State private var showCalendar = false
 
     private var filteredRecords: [ActivityRecord] {
         model.filteredActivityRecords(date: dateFilter, outcome: outcomeFilter)
@@ -61,6 +62,18 @@ struct ActivityView: View {
             .navigationTitle("Activity")
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showCalendar = true
+                    } label: {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(FlexbotTheme.amber)
+                    }
+                    .accessibilityLabel("Open weekly block calendar")
+                    .accessibilityHint("Opens the calendar of accepted blocks and scanning windows.")
+                }
+
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         exportFilteredRecords()
@@ -120,6 +133,9 @@ struct ActivityView: View {
             }
             .task {
                 await model.refreshActivityFromWorker()
+            }
+            .navigationDestination(isPresented: $showCalendar) {
+                WeeklyCalendarView()
             }
         }
     }
