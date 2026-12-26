@@ -31,6 +31,8 @@ struct CloudWorkerPanel: View {
         case .sessionExpired, .verificationRequired, .error: return "Attention"
         case .idle: return "Idle"
         case .paused, .secured: return "Paused"
+        case .scheduledPause: return "Scheduled"
+        case .snoozed: return "Snoozed"
         }
     }
 
@@ -45,6 +47,8 @@ struct CloudWorkerPanel: View {
         case .hunting: return "cloud.fill"
         case .reconnecting: return "arrow.triangle.2.circlepath"
         case .sessionExpired, .verificationRequired, .error: return "exclamationmark.triangle.fill"
+        case .scheduledPause: return "calendar.badge.clock"
+        case .snoozed: return "moon.zzz.fill"
         default: return "cloud"
         }
     }
@@ -54,7 +58,10 @@ struct CloudWorkerPanel: View {
         if model.isCloudWorkerOffline { return FlexbotTheme.coral }
         guard let status = model.cloudWorkerStatus else { return FlexbotTheme.amber }
         if status.kind == .secured { return FlexbotTheme.mint }
-        if status.isPaused || status.kind == .reconnecting { return FlexbotTheme.amber }
+        if status.isPaused || status.kind == .reconnecting
+            || status.kind == .scheduledPause || status.kind == .snoozed {
+            return FlexbotTheme.amber
+        }
         switch status.kind {
         case .hunting: return FlexbotTheme.mint
         case .sessionExpired, .verificationRequired, .error: return FlexbotTheme.coral
@@ -334,6 +341,10 @@ struct CloudWorkerPanel: View {
                 return status.message ?? "The worker needs attention."
             case .idle:
                 return "Waiting for the connected account and filters."
+            case .scheduledPause:
+                return status.message ?? "Outside your scanning window. The worker resumes automatically at the next window."
+            case .snoozed:
+                return status.message ?? "Snoozed. The worker resumes automatically."
             }
         }
         return "Contacting the cloud worker…"

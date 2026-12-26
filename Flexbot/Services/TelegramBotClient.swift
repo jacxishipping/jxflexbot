@@ -129,8 +129,13 @@ struct TelegramBotClient {
             payload["reply_markup"] = [
                 "inline_keyboard": [
                     [
-                        ["text": "Pause", "callback_data": TelegramInlineAction.pause.rawValue],
-                        ["text": "Resume", "callback_data": TelegramInlineAction.resume.rawValue]
+                        ["text": "Pause", "callback_data": TelegramInlineAction.pause.callbackData],
+                        ["text": "Resume", "callback_data": TelegramInlineAction.resume.callbackData]
+                    ],
+                    [
+                        ["text": "Snooze 15m", "callback_data": TelegramInlineAction.snooze(15).callbackData],
+                        ["text": "Snooze 30m", "callback_data": TelegramInlineAction.snooze(30).callbackData],
+                        ["text": "Snooze 60m", "callback_data": TelegramInlineAction.snooze(60).callbackData]
                     ]
                 ]
             ]

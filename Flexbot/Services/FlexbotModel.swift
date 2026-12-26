@@ -125,6 +125,25 @@ final class FlexbotModel {
         }
     }
 
+    var schedule: ScheduleSettings {
+        didSet {
+            if schedule != oldValue {
+                store.saveSchedule(schedule)
+                scheduleDidChange()
+            }
+        }
+    }
+
+    private(set) var localSnoozeUntil: Date? {
+        didSet {
+            store.saveLocalSnoozeUntil(localSnoozeUntil)
+        }
+    }
+
+    private(set) var localSchedulePauseTitle: String?
+    private(set) var localSchedulePauseLabel: String?
+    private(set) var localSchedulePauseDetail: String?
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -148,6 +167,8 @@ final class FlexbotModel {
     @ObservationIgnored private var needsWorkerActivityClear = false
     @ObservationIgnored private var isSyncingWorkerActivity = false
     @ObservationIgnored private var pendingForcedActivitySync = false
+    @ObservationIgnored private var digestTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDigestDayKey: String?
 
     let scanInterval: TimeInterval = 2
 
@@ -188,6 +209,9 @@ final class FlexbotModel {
         self.activityRecords = store.loadActivityRecords()
         self.localActivityDays = store.loadLocalActivityDays()
         self.workerActivityDays = store.loadWorkerActivityDays()
+        self.schedule = store.loadSchedule()
+        self.localSnoozeUntil = store.loadLocalSnoozeUntil()
+        self.lastDigestDayKey = store.loadLastDigestDayKey()
     }
 
     // MARK: - Derived state
@@ -242,6 +266,31 @@ final class FlexbotModel {
 
     var isTelegramConnected: Bool {
         isTelegramTokenConfigured && !telegramChatID.isEmpty
+    }
+
+    var activeSnoozeUntil: Date? {
+        if isCloudWorkerActive {
+            return cloudWorkerStatus?.snoozeUntil
+        }
+        return localSnoozeUntil
+    }
+
+    var activeSnoozeUntilFuture: Date? {
+        guard let until = activeSnoozeUntil, until > Date() else { return nil }
+        return until
+    }
+
+    var isSnoozed: Bool {
+        activeSnoozeUntilFuture != nil
+    }
+
+    var snoozeUntilText: String? {
+        guard let until = activeSnoozeUntilFuture else { return nil }
+        return until.formatted(date: .omitted, time: .shortened)
+    }
+
+    var isSchedulePausedLocally: Bool {
+        isScanning && localSchedulePauseTitle != nil
     }
 
     var telegramDisplayError: String? {
@@ -317,11 +366,16 @@ final class FlexbotModel {
             case .verificationRequired: return "Verification required"
             case .error: return "Cloud worker error"
             case .idle: return "Cloud worker idle"
+            case .scheduledPause: return "Outside scan window"
+            case .snoozed: return "Snoozed"
             }
         }
         if isCaptchaSolving { return "Solving CAPTCHA" }
         if isAccepting { return "Securing your block" }
-        if isScanning { return "Hunting blocks" }
+        if isScanning {
+            if let localSchedulePauseTitle { return localSchedulePauseTitle }
+            return "Hunting blocks"
+        }
         if isHuntingPaused { return "Hunting paused" }
         if hasSecuredCurrentHunt { return "Block secured" }
         if captchaPhase.isPaused { return "Verification paused" }
@@ -338,12 +392,14 @@ final class FlexbotModel {
             switch status.kind {
             case .reconnecting: return "Reconnecting"
             case .sessionExpired, .verificationRequired, .error: return "Attention"
+            case .scheduledPause: return "Scheduled"
+            case .snoozed: return "Snoozed"
             default: return "Idle"
             }
         }
         if isCaptchaSolving { return "Verifying" }
         if isAccepting { return "Accepting" }
-        if isScanning { return "Scanning" }
+        if isScanning { return localSchedulePauseLabel ?? "Scanning" }
         if isHuntingPaused { return "Paused" }
         if hasSecuredCurrentHunt { return "Secured" }
         if captchaPhase.isPaused { return "Paused" }
@@ -458,6 +514,9 @@ final class FlexbotModel {
         guard !isScanning, !isAccepting else { return }
 
         isHuntingPaused = false
+        localSchedulePauseTitle = nil
+        localSchedulePauseLabel = nil
+        localSchedulePauseDetail = nil
         if resetSession {
             feed = []
             scansCompleted = 0
@@ -498,6 +557,10 @@ final class FlexbotModel {
         acceptingOfferID = nil
         nextScanAt = nil
         scanDelayAfterRateLimit = nil
+        localSnoozeUntil = nil
+        localSchedulePauseTitle = nil
+        localSchedulePauseLabel = nil
+        localSchedulePauseDetail = nil
         if captchaPhase.isBusy {
             captchaPhase = .idle
         }
@@ -512,6 +575,9 @@ final class FlexbotModel {
         acceptingOfferID = nil
         nextScanAt = nil
         scanDelayAfterRateLimit = nil
+        localSchedulePauseTitle = nil
+        localSchedulePauseLabel = nil
+        localSchedulePauseDetail = nil
     }
 
     func dismissSecuredBlock() {
@@ -520,8 +586,30 @@ final class FlexbotModel {
 
     // MARK: - Scan loop
 
+    private struct LocalScheduleGate {
+        let title: String
+        let label: String
+        let detail: String
+        let resumeAt: Date?
+        let sleepSeconds: Double
+    }
+
     private func runScanLoop() async {
         while !Task.isCancelled && isScanning {
+            if let gate = localPauseGate(now: Date()) {
+                localSchedulePauseTitle = gate.title
+                localSchedulePauseLabel = gate.label
+                localSchedulePauseDetail = gate.detail
+                nextScanAt = gate.resumeAt
+                do {
+                    try await Task.sleep(for: .seconds(gate.sleepSeconds))
+                } catch {
+                    break
+                }
+                continue
+            }
+            clearLocalSchedulePause()
+
             await runScanOnce()
             guard isScanning, !Task.isCancelled else { break }
 
@@ -538,6 +626,60 @@ final class FlexbotModel {
 
         if !isScanning {
             nextScanAt = nil
+        }
+    }
+
+    private func localPauseGate(now: Date) -> LocalScheduleGate? {
+        let calendar = Calendar.current
+        if let snooze = localSnoozeUntil {
+            if snooze > now {
+                let time = snooze.formatted(date: .omitted, time: .shortened)
+                return LocalScheduleGate(
+                    title: "Snoozed",
+                    label: "Snoozed",
+                    detail: "Snoozed until \(time). Flexbot resumes automatically.",
+                    resumeAt: snooze,
+                    sleepSeconds: min(max(snooze.timeIntervalSince(now), 1), 60)
+                )
+            }
+            localSnoozeUntil = nil
+        }
+
+        if schedule.isEnabled, let reason = schedule.pauseReason(at: now, calendar: calendar) {
+            let next = schedule.nextAllowedStart(after: now, calendar: calendar)
+            let title = reason.localizedCaseInsensitiveContains("quiet") ? "Quiet hours" : "Outside scan window"
+            let detail: String
+            let sleepSeconds: Double
+            if let next {
+                let time = next.formatted(date: .omitted, time: .shortened)
+                detail = "\(reason) Resuming at \(time)."
+                sleepSeconds = min(max(next.timeIntervalSince(now), 1), 60)
+            } else {
+                detail = reason
+                sleepSeconds = 60
+            }
+            return LocalScheduleGate(
+                title: title,
+                label: "Scheduled",
+                detail: detail,
+                resumeAt: next,
+                sleepSeconds: sleepSeconds
+            )
+        }
+        return nil
+    }
+
+    private func clearLocalSchedulePause() {
+        if localSchedulePauseTitle != nil { localSchedulePauseTitle = nil }
+        if localSchedulePauseLabel != nil { localSchedulePauseLabel = nil }
+        if localSchedulePauseDetail != nil { localSchedulePauseDetail = nil }
+    }
+
+    private func restartLocalScanLoopForSchedule() {
+        guard isScanning else { return }
+        scanTask?.cancel()
+        scanTask = Task { [weak self] in
+            await self?.runScanLoop()
         }
     }
 
@@ -1185,6 +1327,7 @@ final class FlexbotModel {
         isAppActive = active
         refreshTelegramPolling()
         refreshCloudWorkerPolling()
+        refreshDigestPolling()
         if active, isCloudWorkerPaired {
             Task { [weak self] in
                 guard let self else { return }
@@ -1436,7 +1579,7 @@ final class FlexbotModel {
         chatID: String,
         client: TelegramBotClient
     ) async {
-        guard let action = TelegramInlineAction(rawValue: data.lowercased()) else {
+        guard let action = TelegramInlineAction.parse(data) else {
             try? await client.answerCallbackQuery(id: callbackID)
             return
         }
@@ -1447,6 +1590,8 @@ final class FlexbotModel {
             outcome = await telegramPauseOutcome()
         case .resume:
             outcome = await telegramResumeOutcome()
+        case .snooze(let minutes):
+            outcome = await telegramSnoozeOutcome(minutes: minutes)
         }
 
         do {
@@ -1459,11 +1604,14 @@ final class FlexbotModel {
 
     private func handleTelegramCommand(_ command: TelegramCommand, chatID: String, client: TelegramBotClient) async {
         let reply: String
+        var includeActions = false
         switch command {
         case .start:
             reply = TelegramMessageFormatter.startMessageText(botUsername: telegramBotUsername)
+            includeActions = true
         case .status:
             reply = TelegramMessageFormatter.statusText(telegramWorkerSnapshot)
+            includeActions = true
         case .filters:
             reply = TelegramMessageFormatter.filtersText(
                 filters: filters,
@@ -1471,19 +1619,28 @@ final class FlexbotModel {
             )
         case .pause:
             reply = await telegramPauseOutcome().message
+            includeActions = true
         case .resume:
             reply = await telegramResumeOutcome().message
+            includeActions = true
         case .stop:
             reply = await telegramStopOutcome().message
+            includeActions = true
         case .unknown:
             reply = TelegramMessageFormatter.helpText()
+            includeActions = true
         }
-        await sendTelegramReply(chatID: chatID, text: reply, client: client)
+        await sendTelegramReply(chatID: chatID, text: reply, client: client, includeActions: includeActions)
     }
 
-    private func sendTelegramReply(chatID: String, text: String, client: TelegramBotClient) async {
+    private func sendTelegramReply(
+        chatID: String,
+        text: String,
+        client: TelegramBotClient,
+        includeActions: Bool = false
+    ) async {
         do {
-            try await client.sendMessage(chatID: chatID, text: text, includeActions: false)
+            try await client.sendMessage(chatID: chatID, text: text, includeActions: includeActions)
         } catch {
             guard !Task.isCancelled else { return }
             telegramLastError = "Couldn't reply in Telegram: \(TelegramBotClient.friendlyMessage(for: error))"
@@ -1647,6 +1804,162 @@ final class FlexbotModel {
         return TelegramActionOutcome(toast: "Starting", message: "Hunting is starting.")
     }
 
+    private func telegramSnoozeOutcome(minutes: Int) async -> TelegramActionOutcome {
+        if isCloudWorkerActive {
+            if cloudWorkerIsBusy {
+                return TelegramActionOutcome(
+                    toast: "Worker busy",
+                    message: "The cloud worker is busy right now. Try again in a moment."
+                )
+            }
+            if isCloudWorkerOffline {
+                return TelegramActionOutcome(
+                    toast: "Worker offline",
+                    message: "Flexbot can't reach the cloud worker right now. \(cloudWorkerOfflineMessage)"
+                )
+            }
+            await snoozeCloudWorker(minutes: minutes)
+            if cloudWorkerError == nil, let until = cloudWorkerStatus?.snoozeUntil {
+                let time = until.formatted(date: .omitted, time: .shortened)
+                return TelegramActionOutcome(
+                    toast: "Snoozed \(minutes)m",
+                    message: "Snoozed for \(minutes) minutes. The cloud worker resumes at \(time)."
+                )
+            }
+            return TelegramActionOutcome(
+                toast: "Couldn't snooze",
+                message: "Couldn't snooze the cloud worker: \(cloudWorkerError ?? "try again in a moment.")"
+            )
+        }
+
+        await snooze(minutes: minutes)
+        guard let until = localSnoozeUntil, until > Date() else {
+            return TelegramActionOutcome(
+                toast: "Snooze failed",
+                message: "Flexbot couldn't snooze right now. Try again."
+            )
+        }
+        let time = until.formatted(date: .omitted, time: .shortened)
+        return TelegramActionOutcome(
+            toast: "Snoozed \(minutes)m",
+            message: "Snoozed for \(minutes) minutes. Flexbot resumes at \(time)."
+        )
+    }
+
+    // MARK: - Schedule, snooze and digest
+
+    private func scheduleDidChange() {
+        if isScanning {
+            restartLocalScanLoopForSchedule()
+        }
+        if isCloudWorkerPaired {
+            scheduleCloudWorkerSync()
+        }
+        if isAppActive {
+            Task { [weak self] in
+                await self?.sendDailyDigestIfDue()
+            }
+        }
+    }
+
+    func snooze(minutes: Int) async {
+        guard minutes > 0 else { return }
+        if isCloudWorkerActive {
+            await snoozeCloudWorker(minutes: minutes)
+            return
+        }
+        localSnoozeUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        if isScanning {
+            restartLocalScanLoopForSchedule()
+        }
+    }
+
+    func cancelSnooze() async {
+        if isCloudWorkerActive {
+            await setCloudWorkerPaused(false)
+        } else {
+            localSnoozeUntil = nil
+            if isScanning {
+                restartLocalScanLoopForSchedule()
+            }
+        }
+    }
+
+    private func snoozeCloudWorker(minutes: Int) async {
+        guard isCloudWorkerPaired, !cloudWorkerIsBusy, let client = cloudWorkerClient() else { return }
+        cloudWorkerIsBusy = true
+        cloudWorkerError = nil
+        cloudWorkerFeedback = nil
+        let previous = cloudWorkerStatus
+        let until = Date().addingTimeInterval(Double(minutes) * 60)
+
+        if var optimistic = previous {
+            optimistic.isPaused = false
+            optimistic.state = CloudWorkerKind.snoozed.rawValue
+            optimistic.isScanning = false
+            optimistic.snoozeUntil = until
+            optimistic.message = "Snoozed until \(until.formatted(date: .omitted, time: .shortened))."
+            cloudWorkerStatus = optimistic
+        }
+
+        do {
+            let status = try await client.snooze(minutes: minutes)
+            guard isCloudWorkerPaired else {
+                cloudWorkerIsBusy = false
+                return
+            }
+            cloudWorkerStatus = status
+            cloudWorkerLastContactAt = Date()
+            cloudWorkerError = nil
+            cloudWorkerFeedback = "Cloud worker snoozed for \(minutes) minutes."
+        } catch {
+            cloudWorkerStatus = previous
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+        cloudWorkerIsBusy = false
+    }
+
+    private func refreshDigestPolling() {
+        digestTask?.cancel()
+        digestTask = nil
+        guard isAppActive else { return }
+        digestTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled && self.isAppActive {
+                await self.sendDailyDigestIfDue()
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+
+    private func sendDailyDigestIfDue() async {
+        guard !isCloudWorkerPaired,
+              schedule.dailyDigestEnabled,
+              isTelegramConnected,
+              let client = makeTelegramClient() else {
+            return
+        }
+        let now = Date()
+        let calendar = Calendar.current
+        let minute = (calendar.component(.hour, from: now) * 60) + calendar.component(.minute, from: now)
+        guard minute >= schedule.dailyDigestMinutes else { return }
+        let key = ActivitySummaryCalculator.dayKey(for: now, calendar: calendar)
+        guard lastDigestDayKey != key else { return }
+        let stats = localActivityDays[key] ?? ActivityDayStats()
+        let text = TelegramMessageFormatter.dailyDigestText(date: now, stats: stats)
+        do {
+            try await client.sendMessage(chatID: telegramChatID, text: text, includeActions: false)
+            lastDigestDayKey = key
+            store.saveLastDigestDayKey(key)
+        } catch {
+            // Retry on the next minute tick while the app stays active.
+        }
+    }
+
     private func telegramStopOutcome() async -> TelegramActionOutcome {
         if isCloudWorkerActive {
             if cloudWorkerIsBusy {
@@ -1736,6 +2049,7 @@ final class FlexbotModel {
             filters: filters,
             warehouses: liveWarehouses,
             telegram: telegramConfigForWorker(),
+            schedule: schedule,
             telegramOffset: telegramLastUpdateID,
             timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
             intervalSeconds: Int(scanInterval)
@@ -1879,7 +2193,8 @@ final class FlexbotModel {
             session: includeSession ? accountSession : nil,
             telegram: telegramConfigForWorker(),
             timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
-            intervalSeconds: Int(scanInterval)
+            intervalSeconds: Int(scanInterval),
+            schedule: schedule
         )
         do {
             let status = try await client.updateConfig(update)

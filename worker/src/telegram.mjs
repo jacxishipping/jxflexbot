@@ -111,6 +111,24 @@ export function warehouseSummary(filters, warehouses) {
   return `${selected} of ${total} warehouses`;
 }
 
+export function dailyDigestText(stats, date, timezoneOffsetMinutes = 0) {
+  const shifted = new Date(date.getTime() + timezoneOffsetMinutes * 60000);
+  const label = shifted.toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    month: "short",
+    day: "numeric"
+  });
+  return [
+    `Flexbot daily digest · ${label}`,
+    `Scans: ${stats.scans || 0}`,
+    `Offers seen: ${stats.offersSeen || 0}`,
+    `Matches: ${stats.matches || 0}`,
+    `Blocks accepted: ${stats.secured || 0}`,
+    `Estimated earnings: ${formatMoney(stats.earnings || 0)}`
+  ].join("\n");
+}
+
 export async function sendTelegramAlert(telegram, kind, offer, reason) {
   if (!telegram?.botToken || !telegram?.chatID) return;
   const text = formatAlert(kind, offer, reason);
@@ -119,10 +137,17 @@ export async function sendTelegramAlert(telegram, kind, offer, reason) {
 
 function inlineKeyboard() {
   return {
-    inline_keyboard: [[
-      { text: "Pause", callback_data: "pause" },
-      { text: "Resume", callback_data: "resume" }
-    ]]
+    inline_keyboard: [
+      [
+        { text: "Pause", callback_data: "pause" },
+        { text: "Resume", callback_data: "resume" }
+      ],
+      [
+        { text: "Snooze 15m", callback_data: "snooze:15" },
+        { text: "Snooze 30m", callback_data: "snooze:30" },
+        { text: "Snooze 60m", callback_data: "snooze:60" }
+      ]
+    ]
   };
 }
 

@@ -44,9 +44,31 @@ enum TelegramCommand: Equatable {
     }
 }
 
-enum TelegramInlineAction: String {
+enum TelegramInlineAction: Equatable {
     case pause
     case resume
+    case snooze(Int)
+
+    var callbackData: String {
+        switch self {
+        case .pause: "pause"
+        case .resume: "resume"
+        case .snooze(let minutes): "snooze:\(minutes)"
+        }
+    }
+
+    static func parse(_ raw: String) -> TelegramInlineAction? {
+        let value = raw.lowercased()
+        if value == "pause" { return .pause }
+        if value == "resume" { return .resume }
+        if value.hasPrefix("snooze:") {
+            let minutes = Int(value.dropFirst("snooze:".count))
+            if let minutes, [15, 30, 60].contains(minutes) {
+                return .snooze(minutes)
+            }
+        }
+        return nil
+    }
 }
 
 enum TelegramAlertKind: Equatable {
@@ -172,6 +194,17 @@ enum TelegramMessageFormatter {
 
     static func helpText() -> String {
         "Available commands: \(commandSummary)"
+    }
+
+    static func dailyDigestText(date: Date, stats: ActivityDayStats) -> String {
+        var lines: [String] = []
+        lines.append("Flexbot daily digest · \(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))")
+        lines.append("Scans: \(stats.scans)")
+        lines.append("Offers seen: \(stats.offersSeen)")
+        lines.append("Matches: \(stats.matches)")
+        lines.append("Blocks accepted: \(stats.secured)")
+        lines.append("Estimated earnings: \(FlexFormatters.money(stats.earnings))")
+        return lines.joined(separator: "\n")
     }
 
     private static func filtersSummary(_ filters: BlockFilters, warehouses: String) -> String {

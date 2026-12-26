@@ -30,7 +30,10 @@ struct CloudWorkerConsoleView: View {
             return FlexbotTheme.coral
         }
         if status.isScanning { return FlexbotTheme.amber }
-        if status.isPaused || status.kind == .reconnecting { return FlexbotTheme.amber }
+        if status.isPaused || status.kind == .reconnecting
+            || status.kind == .scheduledPause || status.kind == .snoozed {
+            return FlexbotTheme.amber
+        }
         return FlexbotTheme.mutedInk
     }
 
@@ -46,6 +49,8 @@ struct CloudWorkerConsoleView: View {
         if status.kind == .sessionExpired || status.kind == .verificationRequired || status.kind == .error {
             return "exclamationmark.triangle.fill"
         }
+        if status.kind == .scheduledPause { return "calendar.badge.clock" }
+        if status.kind == .snoozed { return "moon.zzz.fill" }
         return "pause.fill"
     }
 
@@ -75,6 +80,10 @@ struct CloudWorkerConsoleView: View {
             return "Check the cloud worker in Settings."
         case .idle:
             return "Waiting for the connected account and filters."
+        case .scheduledPause:
+            return "Outside your scanning window. The worker resumes automatically at the next window."
+        case .snoozed:
+            return "Snoozed. The worker resumes automatically."
         }
     }
 
@@ -169,7 +178,7 @@ struct CloudWorkerConsoleView: View {
 
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(status?.isPaused == true ? "Cloud worker paused" : "Cloud worker hunting")
+                    Text(switchTitle)
                         .font(.flexBody(15, weight: .semibold))
                         .foregroundStyle(FlexbotTheme.ink)
                     Text(switchCaption)
@@ -192,6 +201,20 @@ struct CloudWorkerConsoleView: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(FlexbotTheme.hairline, lineWidth: 1)
+            }
+
+            Divider()
+                .overlay(FlexbotTheme.hairline)
+
+            HStack(spacing: 10) {
+                SnoozeMenuButton()
+                Spacer(minLength: 8)
+                if let snoozeText = model.snoozeUntilText {
+                    Text("Snoozed until \(snoozeText)")
+                        .font(.flexBody(12, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.amber)
+                        .monospacedDigit()
+                }
             }
 
             Divider()
@@ -232,12 +255,28 @@ struct CloudWorkerConsoleView: View {
         .flexPanel()
     }
 
+    private var switchTitle: String {
+        guard let status else { return "Cloud worker hunting" }
+        if status.isPaused {
+            return status.kind == .secured ? "Block secured" : "Cloud worker paused"
+        }
+        switch status.kind {
+        case .snoozed: return "Cloud worker snoozed"
+        case .scheduledPause: return "Outside scan window"
+        default: return "Cloud worker hunting"
+        }
+    }
+
     private var switchCaption: String {
         if isOffline {
             return "Waiting for the worker to come back online."
         }
         if status == nil {
             return "Contacting the cloud worker…"
+        }
+        if let message = status?.message, !message.isEmpty,
+           status?.kind == .snoozed || status?.kind == .scheduledPause {
+            return message
         }
         return "Takes effect immediately in the cloud."
     }

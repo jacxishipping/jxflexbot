@@ -32,6 +32,9 @@ struct SessionStore {
         static let activityRecords = "flexbot.activity.records"
         static let localActivityDays = "flexbot.activity.localDays"
         static let workerActivityDays = "flexbot.activity.workerDays"
+        static let schedule = "flexbot.schedule"
+        static let localSnoozeUntil = "flexbot.schedule.localSnoozeUntil"
+        static let lastDigestDayKey = "flexbot.schedule.lastDigestDayKey"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -268,5 +271,44 @@ struct SessionStore {
     private func saveActivityDays(_ days: [String: ActivityDayStats], forKey key: String) {
         guard let data = try? JSONEncoder().encode(days) else { return }
         defaults.set(data, forKey: key)
+    }
+
+    // MARK: - Schedule and snooze
+
+    func loadSchedule() -> ScheduleSettings {
+        guard let data = defaults.data(forKey: DefaultsKey.schedule),
+              let schedule = try? JSONDecoder().decode(ScheduleSettings.self, from: data) else {
+            return .default
+        }
+        return schedule
+    }
+
+    func saveSchedule(_ schedule: ScheduleSettings) {
+        guard let data = try? JSONEncoder().encode(schedule) else { return }
+        defaults.set(data, forKey: DefaultsKey.schedule)
+    }
+
+    func loadLocalSnoozeUntil() -> Date? {
+        defaults.object(forKey: DefaultsKey.localSnoozeUntil) as? Date
+    }
+
+    func saveLocalSnoozeUntil(_ date: Date?) {
+        if let date {
+            defaults.set(date, forKey: DefaultsKey.localSnoozeUntil)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.localSnoozeUntil)
+        }
+    }
+
+    func loadLastDigestDayKey() -> String? {
+        defaults.string(forKey: DefaultsKey.lastDigestDayKey)
+    }
+
+    func saveLastDigestDayKey(_ key: String?) {
+        if let key, !key.isEmpty {
+            defaults.set(key, forKey: DefaultsKey.lastDigestDayKey)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.lastDigestDayKey)
+        }
     }
 }

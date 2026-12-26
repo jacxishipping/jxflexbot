@@ -21,6 +21,16 @@ struct TelegramBotTests {
         #expect(TelegramCommand.parse("") == nil)
     }
 
+    @Test func parsesInlineActionsIncludingSnooze() {
+        #expect(TelegramInlineAction.parse("pause") == .pause)
+        #expect(TelegramInlineAction.parse("resume") == .resume)
+        #expect(TelegramInlineAction.parse("snooze:15") == .snooze(15))
+        #expect(TelegramInlineAction.parse("snooze:30") == .snooze(30))
+        #expect(TelegramInlineAction.parse("snooze:60") == .snooze(60))
+        #expect(TelegramInlineAction.parse("snooze:45") == nil)
+        #expect(TelegramInlineAction.parse("other") == nil)
+    }
+
     @Test func normalizesChatIDs() {
         #expect(TelegramChatID.normalized(" 123456789 ") == "123456789")
         #expect(TelegramChatID.normalized("-1001234567890") == "-1001234567890")
@@ -75,12 +85,16 @@ struct TelegramBotTests {
         let decoded = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let markup = try #require(decoded["reply_markup"] as? [String: Any])
         let rows = try #require(markup["inline_keyboard"] as? [[[String: String]]])
-        #expect(rows.count == 1)
+        #expect(rows.count == 2)
         #expect(rows[0].count == 2)
         #expect(rows[0][0]["text"] == "Pause")
         #expect(rows[0][0]["callback_data"] == "pause")
         #expect(rows[0][1]["text"] == "Resume")
         #expect(rows[0][1]["callback_data"] == "resume")
+        #expect(rows[1].count == 3)
+        #expect(rows[1][0]["callback_data"] == "snooze:15")
+        #expect(rows[1][1]["callback_data"] == "snooze:30")
+        #expect(rows[1][2]["callback_data"] == "snooze:60")
 
         let plain = TelegramBotClient.sendMessagePayload(chatID: "123", text: "Status", includeActions: false)
         #expect(plain["reply_markup"] == nil)

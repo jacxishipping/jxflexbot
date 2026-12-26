@@ -78,6 +78,14 @@ struct CloudWorkerClient {
         )
     }
 
+    func snooze(minutes: Int) async throws -> CloudWorkerStatus {
+        try await request(
+            method: "POST",
+            path: "v1/snooze",
+            body: CloudWorkerSnoozeRequest(minutes: minutes)
+        )
+    }
+
     func unpair() async throws -> CloudWorkerStatus {
         try await request(method: "DELETE", path: "v1/pair", body: Optional<CloudWorkerConfigUpdate>.none)
     }

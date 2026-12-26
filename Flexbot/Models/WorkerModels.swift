@@ -15,6 +15,8 @@ enum CloudWorkerKind: String, Equatable {
     case error
     case sessionExpired = "session_expired"
     case verificationRequired = "verification_required"
+    case scheduledPause = "scheduled_pause"
+    case snoozed
 }
 
 struct CloudWorkerTelegramConfig: Codable, Equatable {
@@ -44,6 +46,7 @@ struct CloudWorkerStatus: Codable, Equatable {
     var lastAccepted: CloudWorkerAcceptedBlock?
     var dailyStats: [String: ActivityDayStats]?
     var activityRevision: Int?
+    var snoozeUntil: Date?
     var intervalSeconds: Int?
     var hasSession: Bool?
 
@@ -64,8 +67,14 @@ struct CloudWorkerStatus: Codable, Equatable {
         case .error: return "Cloud worker error"
         case .sessionExpired: return "Amazon session expired"
         case .verificationRequired: return "Verification required"
+        case .scheduledPause: return "Outside scan window"
+        case .snoozed: return "Cloud worker snoozed"
         }
     }
+}
+
+struct CloudWorkerSnoozeRequest: Encodable {
+    let minutes: Int
 }
 
 struct CloudWorkerPairRequest: Encodable {
@@ -74,6 +83,7 @@ struct CloudWorkerPairRequest: Encodable {
     let filters: BlockFilters
     let warehouses: [Warehouse]
     let telegram: CloudWorkerTelegramConfig?
+    let schedule: ScheduleSettings
     let telegramOffset: Int
     let timezoneOffsetMinutes: Int
     let intervalSeconds: Int
@@ -86,6 +96,7 @@ struct CloudWorkerConfigUpdate: Encodable {
     let telegram: CloudWorkerTelegramConfig?
     let timezoneOffsetMinutes: Int?
     let intervalSeconds: Int?
+    let schedule: ScheduleSettings?
 
     enum CodingKeys: String, CodingKey {
         case filters
@@ -94,6 +105,25 @@ struct CloudWorkerConfigUpdate: Encodable {
         case telegram
         case timezoneOffsetMinutes
         case intervalSeconds
+        case schedule
+    }
+
+    init(
+        filters: BlockFilters?,
+        warehouses: [Warehouse]?,
+        session: AccountSession?,
+        telegram: CloudWorkerTelegramConfig?,
+        timezoneOffsetMinutes: Int?,
+        intervalSeconds: Int?,
+        schedule: ScheduleSettings? = nil
+    ) {
+        self.filters = filters
+        self.warehouses = warehouses
+        self.session = session
+        self.telegram = telegram
+        self.timezoneOffsetMinutes = timezoneOffsetMinutes
+        self.intervalSeconds = intervalSeconds
+        self.schedule = schedule
     }
 
     func encode(to encoder: Encoder) throws {
@@ -108,6 +138,7 @@ struct CloudWorkerConfigUpdate: Encodable {
         }
         try container.encodeIfPresent(timezoneOffsetMinutes, forKey: .timezoneOffsetMinutes)
         try container.encodeIfPresent(intervalSeconds, forKey: .intervalSeconds)
+        try container.encodeIfPresent(schedule, forKey: .schedule)
     }
 }
 

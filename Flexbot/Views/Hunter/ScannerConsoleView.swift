@@ -42,6 +42,9 @@ struct ScannerConsoleView: View {
                 : "Sending the accept to Amazon Flex now."
         }
         if model.isScanning {
+            if let detail = model.localSchedulePauseDetail {
+                return detail
+            }
             return "\(model.modeTitle) · Checking every \(Int(model.scanInterval)) seconds."
         }
         if model.isHuntingPaused {
@@ -116,7 +119,11 @@ struct ScannerConsoleView: View {
     private var scannerStatusIcon: String {
         if model.isCaptchaSolving { return "checkmark.shield.fill" }
         if model.isAccepting { return "lock.fill" }
-        if model.isScanning { return "dot.radiowaves.left.and.right" }
+        if model.isScanning {
+            if model.localSchedulePauseLabel == "Snoozed" { return "moon.zzz.fill" }
+            if model.localSchedulePauseTitle != nil { return "calendar.badge.clock" }
+            return "dot.radiowaves.left.and.right"
+        }
         if model.isHuntingPaused { return "pause.fill" }
         if hasSecured { return "checkmark.seal.fill" }
         if model.captchaPhase.isPaused { return "exclamationmark.triangle.fill" }
@@ -165,7 +172,7 @@ struct ScannerConsoleView: View {
             }
 
             RadarScopeView(
-                isScanning: model.isScanning,
+                isScanning: model.isScanning && model.localSchedulePauseTitle == nil,
                 isAccepting: model.isAccepting,
                 hasSecured: hasSecured,
                 lastScanAt: model.lastScanAt,
@@ -192,6 +199,17 @@ struct ScannerConsoleView: View {
                 || (model.isCaptchaSolving && !model.isScanning)
             )
             .accessibilityHint(model.isScanning ? "Stops watching for blocks." : "Starts watching for blocks that match your filters.")
+
+            HStack(spacing: 10) {
+                SnoozeMenuButton()
+                Spacer(minLength: 8)
+                if let snoozeText = model.snoozeUntilText {
+                    Text("Snoozed until \(snoozeText)")
+                        .font(.flexBody(12, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.amber)
+                        .monospacedDigit()
+                }
+            }
 
             if let scanError = model.scanError {
                 errorBanner(scanError)

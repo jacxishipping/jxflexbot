@@ -71,6 +71,12 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, status: worker.resume() });
     }
 
+    if (method === "POST" && url.pathname === "/v1/snooze") {
+      const body = await readJson(request);
+      const status = worker.snooze(Number(body.minutes));
+      return sendJson(response, 200, { ok: true, status });
+    }
+
     if (method === "GET" && url.pathname === "/v1/activity") {
       const status = worker.status();
       return sendJson(response, 200, {

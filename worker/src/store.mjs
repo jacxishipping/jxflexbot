@@ -34,6 +34,9 @@ const EMPTY_STATE = {
   historyRevision: 0,
   lastAccepted: null,
   acceptedOfferIds: [],
+  schedule: null,
+  snoozeUntil: null,
+  lastDigestDayKey: null,
   telegramUpdateOffset: 0
 };
 
@@ -151,6 +154,9 @@ export class StateStore {
     this.data.historyRevision = 0;
     this.data.lastAccepted = null;
     this.data.acceptedOfferIds = [];
+    this.data.schedule = null;
+    this.data.snoozeUntil = null;
+    this.data.lastDigestDayKey = null;
     this.save();
   }
 }

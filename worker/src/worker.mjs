@@ -10,6 +10,7 @@ import {
 } from "./flex.mjs";
 import {
   answerTelegramCallback,
+  dailyDigestText,
   getTelegramUpdates,
   parseTelegramCommand,
   sendTelegramAlert,
@@ -18,6 +19,14 @@ import {
   telegramStatusText,
   warehouseSummary
 } from "./telegram.mjs";
+import {
+  formatLocalTime,
+  localDayKey,
+  localMinuteOfDay,
+  nextAllowedStart,
+  normalizeSchedule,
+  scheduleEvaluation
+} from "./schedule.mjs";
 
 const HEARTBEAT_INTERVAL_MS = 1000;
 
@@ -79,6 +88,8 @@ export class FlexbotWorker {
     this.store.data.historyRevision = 0;
     this.store.data.lastScanAt = null;
     this.store.data.telegramUpdateOffset = Number(payload.telegramOffset) || 0;
+    this.store.data.snoozeUntil = null;
+    this.store.data.lastDigestDayKey = null;
     this.runtime.state = this.store.data.session ? "hunting" : "idle";
     this.runtime.message = null;
     this.runtime.isAccepting = false;
@@ -158,6 +169,10 @@ export class FlexbotWorker {
       data.intervalSeconds = Math.min(60, Math.max(1, Math.round(finiteOr(payload.intervalSeconds, 2))));
     }
 
+    if ("schedule" in payload && payload.schedule && typeof payload.schedule === "object") {
+      data.schedule = normalizeSchedule(payload.schedule);
+    }
+
     const current = JSON.stringify({
       filters: data.filters,
       warehouses: data.warehouses,
@@ -170,7 +185,7 @@ export class FlexbotWorker {
     if (persist && current !== previous) {
       this.store.save();
     }
-    if ("session" in payload || "filters" in payload || "warehouses" in payload) {
+    if ("session" in payload || "filters" in payload || "warehouses" in payload || "schedule" in payload) {
       this.wake();
     }
   }
@@ -192,6 +207,7 @@ export class FlexbotWorker {
     const data = this.store.data;
     data.paused = false;
     data.autoPaused = false;
+    data.snoozeUntil = null;
     this.fatalState = null;
     if (!data.session) {
       this.runtime.state = "error";
@@ -200,6 +216,21 @@ export class FlexbotWorker {
       this.runtime.state = "hunting";
       this.runtime.message = null;
     }
+    this.wake();
+    this.store.save();
+    return this.status();
+  }
+
+  snooze(minutes) {
+    const data = this.store.data;
+    const safeMinutes = Math.min(240, Math.max(1, Math.round(finiteOr(minutes, 15))));
+    const until = new Date(Date.now() + safeMinutes * 60000);
+    data.snoozeUntil = until.toISOString();
+    const time = formatLocalTime(until, data.timezoneOffsetMinutes || 0);
+    this.runtime.state = "snoozed";
+    this.runtime.message = `Snoozed until ${time}.`;
+    this.runtime.isScanning = false;
+    this.runtime.nextScanAt = null;
     this.wake();
     this.store.save();
     return this.status();
@@ -225,6 +256,8 @@ export class FlexbotWorker {
     const data = this.store.data;
     const paired = this.store.isPaired();
     const today = this.dayStatsFor(new Date());
+    const snoozeUntil = data.snoozeUntil ? new Date(data.snoozeUntil) : null;
+    const snoozeActive = Boolean(snoozeUntil && snoozeUntil > new Date());
     let state;
     if (!paired) {
       state = "idle";
@@ -232,6 +265,8 @@ export class FlexbotWorker {
       state = data.autoPaused ? "secured" : "paused";
     } else if (this.fatalState) {
       state = this.fatalState;
+    } else if (snoozeActive) {
+      state = "snoozed";
     } else {
       state = this.runtime.state;
     }
@@ -253,6 +288,7 @@ export class FlexbotWorker {
       lastAccepted: data.lastAccepted,
       dailyStats: data.dailyStats || {},
       activityRevision: data.historyRevision || 0,
+      snoozeUntil: snoozeActive ? data.snoozeUntil : null,
       intervalSeconds: data.intervalSeconds,
       hasSession: Boolean(data.session)
     };
@@ -352,6 +388,7 @@ export class FlexbotWorker {
         this.runtime.isScanning = false;
         continue;
       }
+      await this.maybeSendDigest();
       if (data.paused) {
         this.runtime.isScanning = false;
         this.runtime.nextScanAt = null;
@@ -371,6 +408,39 @@ export class FlexbotWorker {
         this.runtime.message = "Waiting for Flexbot to send the connected account and filters.";
         this.runtime.isScanning = false;
         await this.sleep(1000);
+        continue;
+      }
+
+      const gateNow = new Date();
+      const offset = data.timezoneOffsetMinutes || 0;
+      if (data.snoozeUntil) {
+        const snoozeUntil = new Date(data.snoozeUntil);
+        if (snoozeUntil > gateNow) {
+          this.runtime.state = "snoozed";
+          this.runtime.message = `Snoozed until ${formatLocalTime(snoozeUntil, offset)}.`;
+          this.runtime.isScanning = false;
+          this.runtime.nextScanAt = null;
+          const waitMs = Math.min(Math.max(snoozeUntil.getTime() - Date.now(), 1000), 30000);
+          await this.sleep(waitMs);
+          continue;
+        }
+        data.snoozeUntil = null;
+        this.store.save();
+      }
+
+      const evaluation = scheduleEvaluation(data.schedule, gateNow, offset);
+      if (!evaluation.allowed) {
+        const next = nextAllowedStart(data.schedule, gateNow, offset);
+        this.runtime.state = "scheduled_pause";
+        this.runtime.isScanning = false;
+        this.runtime.nextScanAt = null;
+        this.runtime.message = next
+          ? `${evaluation.reason} Resuming at ${formatLocalTime(next, offset)}.`
+          : evaluation.reason;
+        const waitMs = next
+          ? Math.min(Math.max(next.getTime() - Date.now(), 1000), 30000)
+          : 30000;
+        await this.sleep(waitMs);
         continue;
       }
 
@@ -546,6 +616,30 @@ export class FlexbotWorker {
     this.sendAlertSafely(kind, offer, reason);
   }
 
+  async maybeSendDigest() {
+    const data = this.store.data;
+    const schedule = data.schedule;
+    const telegram = data.telegram;
+    if (!this.store.isPaired() || !schedule?.dailyDigestEnabled) return;
+    if (!telegram?.botToken || !telegram?.chatID) return;
+    const now = new Date();
+    const offset = data.timezoneOffsetMinutes || 0;
+    const minute = localMinuteOfDay(now, offset);
+    const digestMinutes = Number(schedule.dailyDigestMinutes ?? 21 * 60);
+    if (minute < digestMinutes) return;
+    const key = localDayKey(now, offset);
+    if (data.lastDigestDayKey === key) return;
+    data.lastDigestDayKey = key;
+    this.store.save();
+    const stats = this.dayStatsFor(now);
+    const text = dailyDigestText(stats, now, offset);
+    try {
+      await sendTelegramMessage(telegram, text, false);
+    } catch (error) {
+      console.error(`Telegram digest failed: ${error.message}`);
+    }
+  }
+
   async runTelegramLoop() {
     while (!this.stopped) {
       const data = this.store.data;
@@ -600,8 +694,21 @@ export class FlexbotWorker {
           telegram,
           result.isScanning
             ? "Hunting resumed. Flexbot is watching for blocks that match your filters."
-            : "Flexbot couldn't start hunting. Check Amazon Flex in Flexbot Settings."
+            : "Flexbot couldn't start hunting. Check the schedule or Amazon Flex in Flexbot Settings."
         );
+      } else if (action.startsWith("snooze:")) {
+        const minutes = Number(action.slice("snooze:".length));
+        if ([15, 30, 60].includes(minutes)) {
+          const status = this.snooze(minutes);
+          const untilTime = formatLocalTime(new Date(status.snoozeUntil), this.store.data.timezoneOffsetMinutes || 0);
+          await answerTelegramCallback(telegram, callback.id, `Snoozed ${minutes}m`);
+          await sendTelegramMessage(
+            telegram,
+            `Snoozed for ${minutes} minutes. Flexbot resumes at ${untilTime}.`
+          );
+        } else {
+          await answerTelegramCallback(telegram, callback.id);
+        }
       } else {
         await answerTelegramCallback(telegram, callback.id);
       }
@@ -652,7 +759,7 @@ export class FlexbotWorker {
         reply = "Available commands: /status · /pause · /resume · /filters · /stop";
         break;
     }
-    await sendTelegramMessage(telegram, reply);
+    await sendTelegramMessage(telegram, reply, command === "start" || command === "status");
   }
 
   telegramStateSnapshot() {
@@ -670,6 +777,8 @@ export class FlexbotWorker {
     if (!status.paired) stateTitle = "Idle";
     else if (data.paused && data.autoPaused) stateTitle = "Block secured";
     else if (data.paused) stateTitle = "Paused";
+    else if (status.state === "snoozed") stateTitle = "Snoozed";
+    else if (status.state === "scheduled_pause") stateTitle = "Outside scan window";
     else if (status.state === "session_expired") stateTitle = "Amazon session expired";
     else if (status.state === "verification_required") stateTitle = "Verification required";
     else if (status.state === "reconnecting") stateTitle = "Reconnecting";

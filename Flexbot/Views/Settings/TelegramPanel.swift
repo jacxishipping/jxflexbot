@@ -282,7 +282,7 @@ struct TelegramPanel: View {
                 .font(.flexBody(13))
                 .foregroundStyle(FlexbotTheme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Alerts include inline Pause and Resume buttons when a block is matched, accepted or missed.")
+            Text("Alerts include inline Pause, Resume and Snooze buttons when a block is matched, accepted or missed.")
                 .font(.flexBody(12))
                 .foregroundStyle(FlexbotTheme.faintInk)
                 .fixedSize(horizontal: false, vertical: true)

@@ -5,8 +5,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { allowsStart, dayKey, mapOffers, matchOffer } from "../src/flex.mjs";
+import { nextAllowedStart, scheduleEvaluation } from "../src/schedule.mjs";
 import { StateStore } from "../src/store.mjs";
 import { FlexbotWorker } from "../src/worker.mjs";
+import { dailyDigestText } from "../src/telegram.mjs";
 
 function offer(overrides = {}) {
   return {
@@ -213,4 +215,84 @@ test("worker records, deduplicates, summarizes and clears activity history", () 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("worker schedule evaluates weekday/weekend windows, quiet hours and next window", () => {
+  const schedule = {
+    isEnabled: true,
+    weekday: {
+      isEnabled: true,
+      startMinutes: 6 * 60,
+      endMinutes: 22 * 60,
+      quietHoursEnabled: true,
+      quietStartMinutes: 12 * 60,
+      quietEndMinutes: 13 * 60
+    },
+    weekend: {
+      isEnabled: false,
+      startMinutes: 6 * 60,
+      endMinutes: 22 * 60,
+      quietHoursEnabled: false,
+      quietStartMinutes: 22 * 60,
+      quietEndMinutes: 6 * 60
+    },
+    dailyDigestEnabled: true,
+    dailyDigestMinutes: 21 * 60
+  };
+
+  // Monday June 15, 2026 and Saturday June 20, 2026.
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T10:00:00.000Z")).allowed, true);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T12:30:00.000Z")).allowed, false);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T12:30:00.000Z")).reason, "Quiet hours are on.");
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-20T10:00:00.000Z")).allowed, false);
+
+  const next = nextAllowedStart(schedule, new Date("2026-06-15T12:30:00.000Z"));
+  assert.equal(next.toISOString(), "2026-06-15T13:00:00.000Z");
+});
+
+test("worker snooze pauses scanning and resume clears it", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "flexbot-worker-"));
+  try {
+    const store = new StateStore(directory);
+    const worker = new FlexbotWorker(store);
+    worker.runtime.heartbeatAt = new Date().toISOString();
+    worker.pair("pairing-token-123456", {
+      session: {
+        refreshToken: "refresh",
+        accessToken: "access",
+        cookieHeader: "",
+        instanceId: "instance",
+        connectedAt: new Date().toISOString()
+      },
+      filters: filters(),
+      warehouses: [{ id: "dlv2", name: "DLV2" }],
+      timezoneOffsetMinutes: 0
+    });
+
+    const snoozed = worker.snooze(30);
+    assert.equal(snoozed.state, "snoozed");
+    assert.equal(snoozed.isScanning, false);
+    assert.ok(snoozed.snoozeUntil);
+    const until = new Date(snoozed.snoozeUntil).getTime();
+    assert.ok(until > Date.now() + 29 * 60000);
+
+    const resumed = worker.resume();
+    assert.equal(resumed.state, "hunting");
+    assert.equal(resumed.snoozeUntil, null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("daily digest includes scans, matches, accepted blocks and earnings", () => {
+  const text = dailyDigestText(
+    { scans: 42, offersSeen: 12, matches: 3, secured: 1, earnings: 92 },
+    new Date("2026-06-17T12:00:00.000Z"),
+    0
+  );
+  assert.match(text, /daily digest/i);
+  assert.match(text, /Scans: 42/);
+  assert.match(text, /Matches: 3/);
+  assert.match(text, /Blocks accepted: 1/);
+  assert.match(text, /\$92/);
 });
