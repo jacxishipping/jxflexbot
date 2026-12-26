@@ -102,6 +102,29 @@ struct ActivitySummary: Equatable {
     static let empty = ActivitySummary(scans: 0, matches: 0, secured: 0, earnings: 0)
 }
 
+struct WeeklyEarningsGoalProgress: Equatable {
+    let goal: Double
+    let earned: Double
+
+    var fraction: Double {
+        guard goal > 0 else { return 0 }
+        return min(max(earned / goal, 0), 1)
+    }
+
+    var percentageReached: Int {
+        guard goal > 0 else { return 0 }
+        return min(100, max(0, Int((earned / goal * 100).rounded())))
+    }
+
+    var remaining: Double {
+        max(goal - earned, 0)
+    }
+
+    var isMet: Bool {
+        earned + 0.005 >= goal
+    }
+}
+
 enum ActivityDateFilter: Equatable {
     case all
     case today

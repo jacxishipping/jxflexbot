@@ -35,6 +35,7 @@ struct SessionStore {
         static let schedule = "flexbot.schedule"
         static let localSnoozeUntil = "flexbot.schedule.localSnoozeUntil"
         static let lastDigestDayKey = "flexbot.schedule.lastDigestDayKey"
+        static let weeklyEarningsGoal = "flexbot.activity.weeklyGoal"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -309,6 +310,22 @@ struct SessionStore {
             defaults.set(key, forKey: DefaultsKey.lastDigestDayKey)
         } else {
             defaults.removeObject(forKey: DefaultsKey.lastDigestDayKey)
+        }
+    }
+
+    // MARK: - Weekly earnings goal
+
+    func loadWeeklyEarningsGoal() -> Double? {
+        guard defaults.object(forKey: DefaultsKey.weeklyEarningsGoal) != nil else { return nil }
+        let value = defaults.double(forKey: DefaultsKey.weeklyEarningsGoal)
+        return value > 0 ? value : nil
+    }
+
+    func saveWeeklyEarningsGoal(_ goal: Double?) {
+        if let goal, goal > 0 {
+            defaults.set(goal, forKey: DefaultsKey.weeklyEarningsGoal)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.weeklyEarningsGoal)
         }
     }
 }

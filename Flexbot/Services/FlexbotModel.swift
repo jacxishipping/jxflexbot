@@ -144,6 +144,12 @@ final class FlexbotModel {
     private(set) var localSchedulePauseLabel: String?
     private(set) var localSchedulePauseDetail: String?
 
+    private(set) var weeklyEarningsGoal: Double? {
+        didSet {
+            store.saveWeeklyEarningsGoal(weeklyEarningsGoal)
+        }
+    }
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -212,6 +218,7 @@ final class FlexbotModel {
         self.schedule = store.loadSchedule()
         self.localSnoozeUntil = store.loadLocalSnoozeUntil()
         self.lastDigestDayKey = store.loadLastDigestDayKey()
+        self.weeklyEarningsGoal = store.loadWeeklyEarningsGoal()
     }
 
     // MARK: - Derived state
@@ -2320,6 +2327,27 @@ final class FlexbotModel {
             localDays: localActivityDays,
             workerDays: workerActivityDays
         )
+    }
+
+    var weeklyEarningsGoalProgress: WeeklyEarningsGoalProgress? {
+        guard let weeklyEarningsGoal, weeklyEarningsGoal > 0 else { return nil }
+        return WeeklyEarningsGoalProgress(
+            goal: weeklyEarningsGoal,
+            earned: weekActivitySummary.earnings
+        )
+    }
+
+    func setWeeklyEarningsGoal(_ amount: Double) {
+        let rounded = (amount * 100).rounded() / 100
+        guard rounded.isFinite, rounded > 0 else {
+            clearWeeklyEarningsGoal()
+            return
+        }
+        weeklyEarningsGoal = rounded
+    }
+
+    func clearWeeklyEarningsGoal() {
+        weeklyEarningsGoal = nil
     }
 
     var hasAnyActivityHistory: Bool {

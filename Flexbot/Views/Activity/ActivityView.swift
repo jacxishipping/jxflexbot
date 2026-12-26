@@ -19,6 +19,7 @@ struct ActivityView: View {
     @State private var exportNoticeTitle = ""
     @State private var exportNoticeMessage = ""
     @State private var showExportNotice = false
+    @State private var showGoalEditor = false
 
     private var filteredRecords: [ActivityRecord] {
         model.filteredActivityRecords(date: dateFilter, outcome: outcomeFilter)
@@ -97,6 +98,9 @@ struct ActivityView: View {
             .sheet(item: $shareFile, onDismiss: cleanupShareFile) { file in
                 ShareSheet(items: [file.url])
             }
+            .sheet(isPresented: $showGoalEditor) {
+                WeeklyGoalEditorView()
+            }
             .alert(exportNoticeTitle, isPresented: $showExportNotice) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -137,7 +141,13 @@ struct ActivityView: View {
     private var summarySection: some View {
         HStack(alignment: .top, spacing: 12) {
             ActivitySummaryCard(title: "Today", summary: model.todayActivitySummary)
-            ActivitySummaryCard(title: "This week", summary: model.weekActivitySummary)
+            WeeklySummaryCard(
+                summary: model.weekActivitySummary,
+                goalProgress: model.weeklyEarningsGoalProgress,
+                onSetGoal: { showGoalEditor = true },
+                onEditGoal: { showGoalEditor = true },
+                onClearGoal: { model.clearWeeklyEarningsGoal() }
+            )
         }
     }
 
@@ -404,6 +414,158 @@ private struct ActivityDayGroup: Identifiable {
     let records: [ActivityRecord]
 
     var id: Date { day }
+}
+
+private struct WeeklySummaryCard: View {
+    let summary: ActivitySummary
+    let goalProgress: WeeklyEarningsGoalProgress?
+    let onSetGoal: () -> Void
+    let onEditGoal: () -> Void
+    let onClearGoal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("This week")
+                    .font(.flexBody(12, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.mutedInk)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(FlexFormatters.money(summary.earnings))
+                        .font(.flexDisplay(26, weight: .bold))
+                        .foregroundStyle(FlexbotTheme.ink)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .contentTransition(.numericText())
+                    Text("Estimated earnings")
+                        .font(.flexBody(10, weight: .medium))
+                        .foregroundStyle(FlexbotTheme.faintInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+
+                Divider()
+                    .overlay(FlexbotTheme.hairline)
+
+                VStack(spacing: 6) {
+                    SummaryRow(label: "Scans", value: "\(summary.scans)")
+                    SummaryRow(label: "Matches", value: "\(summary.matches)")
+                    SummaryRow(label: "Accepted", value: "\(summary.secured)")
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                "This week: \(summary.scans) scans, \(summary.matches) matches, \(summary.secured) accepted, \(FlexFormatters.money(summary.earnings)) estimated earnings."
+            )
+
+            Divider()
+                .overlay(FlexbotTheme.hairline)
+
+            if let progress = goalProgress {
+                goalSection(progress)
+            } else {
+                Button(action: onSetGoal) {
+                    Label("Set weekly goal", systemImage: "target")
+                        .font(.flexBody(11, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.amber)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 2)
+                .accessibilityHint("Opens the weekly earnings goal editor.")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .flexPanel(
+            cornerRadius: 22,
+            stroke: goalProgress?.isMet == true
+                ? FlexbotTheme.mint.opacity(0.4)
+                : FlexbotTheme.hairline
+        )
+    }
+
+    @ViewBuilder
+    private func goalSection(_ progress: WeeklyEarningsGoalProgress) -> some View {
+        let tint = progress.isMet ? FlexbotTheme.mint : FlexbotTheme.amber
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Goal \(FlexFormatters.money(progress.goal))")
+                    .font(.flexBody(10, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.mutedInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
+                Text("\(progress.percentageReached)%")
+                    .font(.flexBody(12, weight: .bold))
+                    .foregroundStyle(tint)
+                    .monospacedDigit()
+            }
+
+            GoalProgressBar(fraction: progress.fraction, tint: tint)
+
+            Text(
+                progress.isMet
+                    ? "Goal met · \(FlexFormatters.money(progress.remaining)) to go"
+                    : "\(FlexFormatters.money(progress.remaining)) to go"
+            )
+            .font(.flexBody(10, weight: .semibold))
+            .foregroundStyle(progress.isMet ? FlexbotTheme.mint : FlexbotTheme.mutedInk)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityLabel(
+                progress.isMet
+                    ? "Goal met. \(progress.percentageReached) percent reached. \(FlexFormatters.money(progress.remaining)) still needed."
+                    : "\(progress.percentageReached) percent reached. \(FlexFormatters.money(progress.remaining)) still needed."
+            )
+
+            HStack(spacing: 12) {
+                Button(action: onEditGoal) {
+                    Text("Edit")
+                        .font(.flexBody(11, weight: .bold))
+                        .foregroundStyle(FlexbotTheme.amber)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Edits the weekly earnings goal.")
+
+                Button(action: onClearGoal) {
+                    Text("Clear")
+                        .font(.flexBody(11, weight: .bold))
+                        .foregroundStyle(FlexbotTheme.coral)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Clears the weekly earnings goal from the Activity summary.")
+            }
+        }
+    }
+}
+
+private struct GoalProgressBar: View {
+    let fraction: Double
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(FlexbotTheme.hairlineStrong)
+                Capsule()
+                    .fill(tint)
+                    .frame(width: max(0, proxy.size.width * CGFloat(min(max(fraction, 0), 1))))
+            }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
 }
 
 private struct ActivitySummaryCard: View {

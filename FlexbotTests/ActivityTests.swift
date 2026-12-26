@@ -189,6 +189,45 @@ struct ActivityTests {
         #expect(store.loadWorkerActivityDays() == worker)
     }
 
+    @Test func weeklyGoalProgressCalculatesPercentageRemainingAndMetState() {
+        let behind = WeeklyEarningsGoalProgress(goal: 500, earned: 220)
+        #expect(behind.fraction == 0.44)
+        #expect(behind.percentageReached == 44)
+        #expect(behind.remaining == 280)
+        #expect(!behind.isMet)
+
+        let met = WeeklyEarningsGoalProgress(goal: 500, earned: 560)
+        #expect(met.fraction == 1)
+        #expect(met.percentageReached == 100)
+        #expect(met.remaining == 0)
+        #expect(met.isMet)
+
+        let empty = WeeklyEarningsGoalProgress(goal: 500, earned: 0)
+        #expect(empty.fraction == 0)
+        #expect(empty.percentageReached == 0)
+        #expect(empty.remaining == 500)
+        #expect(!empty.isMet)
+    }
+
+    @Test func sessionStorePersistsWeeklyEarningsGoal() {
+        let suite = "FlexbotTests.Goal.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let store = SessionStore(
+            defaults: defaults,
+            keychainService: "com.organizationName.Flexbot.goalTests.\(UUID().uuidString)"
+        )
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        #expect(store.loadWeeklyEarningsGoal() == nil)
+        store.saveWeeklyEarningsGoal(650.5)
+        #expect(store.loadWeeklyEarningsGoal() == 650.5)
+        store.saveWeeklyEarningsGoal(nil)
+        #expect(store.loadWeeklyEarningsGoal() == nil)
+    }
+
     @Test func csvExportUsesFilteredRecordsAndEscapesFields() throws {
         let calendar = activityCalendar()
         let now = activityDate(day: 17, hour: 12)
