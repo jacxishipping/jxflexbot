@@ -15,6 +15,7 @@ final class FlexbotModel {
         didSet {
             if filters != oldValue {
                 store.saveFilters(filters)
+                scheduleCloudWorkerSync()
             }
         }
     }
@@ -28,6 +29,7 @@ final class FlexbotModel {
     var liveWarehouses: [Warehouse] = [] {
         didSet {
             store.saveLiveWarehouses(liveWarehouses)
+            scheduleCloudWorkerSync()
         }
     }
 
@@ -95,6 +97,15 @@ final class FlexbotModel {
     private(set) var telegramIsBusy = false
     private(set) var telegramLastVerifiedAt: Date?
 
+    // MARK: - Cloud worker state
+
+    private(set) var cloudWorkerURL: String = ""
+    private(set) var cloudWorkerStatus: CloudWorkerStatus?
+    private(set) var cloudWorkerError: String?
+    private(set) var cloudWorkerFeedback: String?
+    private(set) var cloudWorkerLastContactAt: Date?
+    private(set) var cloudWorkerIsBusy = false
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -112,6 +123,9 @@ final class FlexbotModel {
     @ObservationIgnored private var isAppActive = false
     @ObservationIgnored private var isTelegramPollingSuspended = false
     @ObservationIgnored private var telegramPollTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudWorkerToken: String?
+    @ObservationIgnored private var cloudWorkerPollTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudWorkerSyncTask: Task<Void, Never>?
 
     let scanInterval: TimeInterval = 2
 
@@ -147,6 +161,8 @@ final class FlexbotModel {
         self.captchaConfigError = nil
         self.telegramChatID = store.loadTelegramChatID() ?? ""
         self.telegramLastUpdateID = store.loadTelegramLastUpdateID()
+        self.cloudWorkerURL = store.loadCloudWorkerURL() ?? ""
+        self.cloudWorkerToken = store.loadCloudWorkerToken()
     }
 
     // MARK: - Derived state
@@ -207,8 +223,56 @@ final class FlexbotModel {
         telegramLastError ?? telegramPollingError
     }
 
+    var isCloudWorkerPaired: Bool {
+        !cloudWorkerURL.isEmpty && cloudWorkerToken != nil
+    }
+
+    var isCloudWorkerActive: Bool {
+        isCloudWorkerPaired && !demoMode && isConnected
+    }
+
+    var isCloudWorkerOffline: Bool {
+        guard isCloudWorkerPaired else { return false }
+        if let error = cloudWorkerError, !error.isEmpty { return true }
+        guard let heartbeat = cloudWorkerStatus?.heartbeatAt else { return false }
+        return Date().timeIntervalSince(heartbeat) > 12
+    }
+
+    private var cloudWorkerHandlesTelegram: Bool {
+        isCloudWorkerPaired && telegramToken() != nil && !telegramChatID.isEmpty
+    }
+
+    var cloudWorkerOfflineMessage: String {
+        if let error = cloudWorkerError, !error.isEmpty {
+            return error
+        }
+        if let heartbeat = cloudWorkerStatus?.heartbeatAt {
+            let seconds = max(0, Int(Date().timeIntervalSince(heartbeat)))
+            return "Cloud worker hasn't checked in for \(seconds)s. It may be offline or restarting."
+        }
+        return "Cloud worker hasn't checked in yet."
+    }
+
+    var cloudWorkerHeartbeatText: String {
+        guard let heartbeat = cloudWorkerStatus?.heartbeatAt else { return "No heartbeat yet" }
+        let seconds = max(0, Int(Date().timeIntervalSince(heartbeat)))
+        if seconds <= 2 { return "Just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes)m ago" }
+        return "\(minutes / 60)h ago"
+    }
+
+    var cloudWorkerLastScanText: String {
+        guard let lastScanAt = cloudWorkerStatus?.lastScanAt else { return "Not yet" }
+        return lastScanAt.formatted(date: .omitted, time: .shortened)
+    }
+
     var hasSecuredCurrentHunt: Bool {
-        blocksSecured > 0
+        if isCloudWorkerActive {
+            return cloudWorkerStatus?.kind == .secured
+        }
+        return blocksSecured > 0
             && !isScanning
             && !captchaPhase.isBusy
             && !captchaPhase.isPaused
@@ -216,6 +280,20 @@ final class FlexbotModel {
     }
 
     var workerStateTitle: String {
+        if isCloudWorkerActive {
+            if isCloudWorkerOffline { return "Cloud worker offline" }
+            guard let status = cloudWorkerStatus else { return "Cloud worker connecting" }
+            switch status.kind {
+            case .hunting: return "Hunting blocks"
+            case .paused: return "Hunting paused"
+            case .secured: return "Block secured"
+            case .reconnecting: return "Reconnecting to Amazon"
+            case .sessionExpired: return "Amazon session expired"
+            case .verificationRequired: return "Verification required"
+            case .error: return "Cloud worker error"
+            case .idle: return "Cloud worker idle"
+            }
+        }
         if isCaptchaSolving { return "Solving CAPTCHA" }
         if isAccepting { return "Securing your block" }
         if isScanning { return "Hunting blocks" }
@@ -226,6 +304,18 @@ final class FlexbotModel {
     }
 
     var workerStateLabel: String {
+        if isCloudWorkerActive {
+            if isCloudWorkerOffline { return "Offline" }
+            guard let status = cloudWorkerStatus else { return "Connecting" }
+            if status.isPaused { return status.kind == .secured ? "Secured" : "Paused" }
+            if status.isAccepting { return "Accepting" }
+            if status.isScanning { return "Scanning" }
+            switch status.kind {
+            case .reconnecting: return "Reconnecting"
+            case .sessionExpired, .verificationRequired, .error: return "Attention"
+            default: return "Idle"
+            }
+        }
         if isCaptchaSolving { return "Verifying" }
         if isAccepting { return "Accepting" }
         if isScanning { return "Scanning" }
@@ -248,7 +338,22 @@ final class FlexbotModel {
     }
 
     var telegramWorkerSnapshot: TelegramWorkerSnapshot {
-        TelegramWorkerSnapshot(
+        if isCloudWorkerActive {
+            let status = cloudWorkerStatus
+            return TelegramWorkerSnapshot(
+                stateTitle: workerStateTitle,
+                modeTitle: "Cloud worker · Amazon Flex",
+                isConnected: isConnected,
+                scans: status?.scansToday ?? 0,
+                offersSeen: status?.offersSeenToday ?? 0,
+                matches: status?.matchesToday ?? 0,
+                secured: status?.securedToday ?? 0,
+                lastScanAt: status?.lastScanAt,
+                filters: filters,
+                warehouseSummary: warehouseSelectionSummary
+            )
+        }
+        return TelegramWorkerSnapshot(
             stateTitle: workerStateTitle,
             modeTitle: modeTitle,
             isConnected: isConnected,
@@ -1075,6 +1180,13 @@ final class FlexbotModel {
             }
         }
         refreshTelegramPolling()
+        refreshCloudWorkerPolling()
+        if active, isCloudWorkerPaired {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.syncCloudWorkerConfig(includeSession: false, includeFilters: !self.demoMode)
+            }
+        }
     }
 
     @discardableResult
@@ -1112,6 +1224,8 @@ final class FlexbotModel {
         store.saveTelegramChatID(chatID)
         telegramLastError = nil
         telegramFeedback = "Chat ID saved. Send a test message to confirm."
+        refreshTelegramPolling()
+        syncCloudWorkerTelegramIfPaired()
         return nil
     }
 
@@ -1152,6 +1266,8 @@ final class FlexbotModel {
         telegramLastError = nil
         telegramPollingError = nil
         telegramFeedback = "Telegram disconnected."
+        refreshTelegramPolling()
+        syncCloudWorkerTelegramIfPaired()
     }
 
     func sendTelegramTestMessage() async {
@@ -1188,6 +1304,10 @@ final class FlexbotModel {
 
     func detectTelegramChatID() async {
         guard !telegramIsBusy else { return }
+        if cloudWorkerHandlesTelegram {
+            telegramFeedback = "Chat \(telegramChatID) is already linked."
+            return
+        }
         guard let client = makeTelegramClient() else {
             telegramLastError = "Add your Telegram bot token through Flexbot's secure key entry first."
             return
@@ -1215,6 +1335,7 @@ final class FlexbotModel {
                     telegramBotUsername = username
                 }
                 telegramFeedback = "Linked chat \(latestChatID). Send a test message to confirm."
+                syncCloudWorkerTelegramIfPaired()
             } else if !telegramChatID.isEmpty {
                 telegramFeedback = "Chat \(telegramChatID) is already linked."
             } else {
@@ -1268,7 +1389,8 @@ final class FlexbotModel {
         let previous = telegramPollTask
         previous?.cancel()
         telegramPollTask = nil
-        guard isAppActive, !isTelegramPollingSuspended, telegramToken() != nil else { return }
+        let defersToCloudWorker = cloudWorkerHandlesTelegram
+        guard isAppActive, !isTelegramPollingSuspended, telegramToken() != nil, !defersToCloudWorker else { return }
         telegramPollTask = Task { [weak self] in
             _ = await previous?.value
             guard !Task.isCancelled, let self else { return }
@@ -1281,7 +1403,7 @@ final class FlexbotModel {
         let client = TelegramBotClient(token: token)
         var retryDelay: TimeInterval = 5
 
-        while !Task.isCancelled && isAppActive {
+        while !Task.isCancelled && isAppActive && !cloudWorkerHandlesTelegram {
             do {
                 let offset = telegramLastUpdateID > 0 ? telegramLastUpdateID + 1 : nil
                 let updates = try await client.getUpdates(offset: offset, timeout: 20)
@@ -1335,6 +1457,7 @@ final class FlexbotModel {
             store.saveTelegramChatID(normalized)
             telegramLastError = nil
             telegramFeedback = "Chat linked: \(normalized)."
+            syncCloudWorkerTelegramIfPaired()
             if telegramBotUsername == nil {
                 telegramBotUsername = try? await client.getMe()
             }
@@ -1371,9 +1494,9 @@ final class FlexbotModel {
         let outcome: TelegramActionOutcome
         switch action {
         case .pause:
-            outcome = telegramPauseOutcome()
+            outcome = await telegramPauseOutcome()
         case .resume:
-            outcome = telegramResumeOutcome()
+            outcome = await telegramResumeOutcome()
         }
 
         do {
@@ -1397,11 +1520,11 @@ final class FlexbotModel {
                 warehouseSummary: warehouseSelectionSummary
             )
         case .pause:
-            reply = telegramPauseOutcome().message
+            reply = await telegramPauseOutcome().message
         case .resume:
-            reply = telegramResumeOutcome().message
+            reply = await telegramResumeOutcome().message
         case .stop:
-            reply = telegramStopOutcome().message
+            reply = await telegramStopOutcome().message
         case .unknown:
             reply = TelegramMessageFormatter.helpText()
         }
@@ -1417,7 +1540,44 @@ final class FlexbotModel {
         }
     }
 
-    private func telegramPauseOutcome() -> TelegramActionOutcome {
+    private func telegramPauseOutcome() async -> TelegramActionOutcome {
+        if isCloudWorkerActive {
+            if cloudWorkerIsBusy {
+                return TelegramActionOutcome(
+                    toast: "Worker busy",
+                    message: "The cloud worker is busy right now. Try again in a moment."
+                )
+            }
+            if let status = cloudWorkerStatus, status.isPaused {
+                if status.kind == .secured {
+                    return TelegramActionOutcome(
+                        toast: "Block secured",
+                        message: "The cloud worker secured a block. Send /resume to hunt again."
+                    )
+                }
+                return TelegramActionOutcome(
+                    toast: "Already paused",
+                    message: "The cloud worker is already paused. Send /resume to continue."
+                )
+            }
+            if isCloudWorkerOffline {
+                return TelegramActionOutcome(
+                    toast: "Worker offline",
+                    message: "Flexbot can't reach the cloud worker right now. \(cloudWorkerOfflineMessage)"
+                )
+            }
+            await setCloudWorkerPaused(true)
+            if cloudWorkerStatus?.isPaused == true, cloudWorkerError == nil {
+                return TelegramActionOutcome(
+                    toast: "Paused",
+                    message: "Paused. The cloud worker is not hunting. Send /resume to continue."
+                )
+            }
+            return TelegramActionOutcome(
+                toast: "Couldn't pause",
+                message: "Couldn't pause the cloud worker: \(cloudWorkerError ?? "try again in a moment.")"
+            )
+        }
         if isAccepting {
             return TelegramActionOutcome(
                 toast: "Securing a block",
@@ -1450,7 +1610,50 @@ final class FlexbotModel {
         )
     }
 
-    private func telegramResumeOutcome() -> TelegramActionOutcome {
+    private func telegramResumeOutcome() async -> TelegramActionOutcome {
+        if isCloudWorkerActive {
+            if cloudWorkerIsBusy {
+                return TelegramActionOutcome(
+                    toast: "Worker busy",
+                    message: "The cloud worker is busy right now. Try again in a moment."
+                )
+            }
+            if cloudWorkerStatus?.isScanning == true {
+                return TelegramActionOutcome(
+                    toast: "Already hunting",
+                    message: "The cloud worker is already hunting blocks."
+                )
+            }
+            if isCloudWorkerOffline {
+                return TelegramActionOutcome(
+                    toast: "Worker offline",
+                    message: "Flexbot can't reach the cloud worker right now. \(cloudWorkerOfflineMessage)"
+                )
+            }
+            await setCloudWorkerPaused(false)
+            if cloudWorkerStatus?.isScanning == true {
+                return TelegramActionOutcome(
+                    toast: "Hunting",
+                    message: "Hunting resumed. The cloud worker is watching for blocks that match your filters."
+                )
+            }
+            if let error = cloudWorkerError, !error.isEmpty {
+                return TelegramActionOutcome(
+                    toast: "Couldn't resume",
+                    message: "Couldn't resume the cloud worker: \(error)"
+                )
+            }
+            if let message = cloudWorkerStatus?.message, !message.isEmpty {
+                return TelegramActionOutcome(
+                    toast: "Couldn't start",
+                    message: "Cloud worker couldn't start hunting: \(message)"
+                )
+            }
+            return TelegramActionOutcome(
+                toast: "Starting",
+                message: "The cloud worker is starting the hunt."
+            )
+        }
         if isScanning {
             return TelegramActionOutcome(toast: "Already hunting", message: "Flexbot is already hunting blocks.")
         }
@@ -1494,7 +1697,32 @@ final class FlexbotModel {
         return TelegramActionOutcome(toast: "Starting", message: "Hunting is starting.")
     }
 
-    private func telegramStopOutcome() -> TelegramActionOutcome {
+    private func telegramStopOutcome() async -> TelegramActionOutcome {
+        if isCloudWorkerActive {
+            if cloudWorkerIsBusy {
+                return TelegramActionOutcome(
+                    toast: "Worker busy",
+                    message: "The cloud worker is busy right now. Try again in a moment."
+                )
+            }
+            if isCloudWorkerOffline {
+                return TelegramActionOutcome(
+                    toast: "Worker offline",
+                    message: "Flexbot can't reach the cloud worker right now. \(cloudWorkerOfflineMessage)"
+                )
+            }
+            await setCloudWorkerPaused(true)
+            if cloudWorkerStatus?.isPaused == true, cloudWorkerError == nil {
+                return TelegramActionOutcome(
+                    toast: "Stopped",
+                    message: "Stopped. The cloud worker is paused. Send /resume to hunt again."
+                )
+            }
+            return TelegramActionOutcome(
+                toast: "Already stopped",
+                message: "The cloud worker is already stopped. Send /resume to start hunting."
+            )
+        }
         if isAccepting {
             return TelegramActionOutcome(
                 toast: "Securing a block",
@@ -1518,6 +1746,282 @@ final class FlexbotModel {
             toast: "Already stopped",
             message: "Flexbot is already stopped. Send /resume to start hunting."
         )
+    }
+
+    // MARK: - Cloud worker
+
+    func connectCloudWorker(_ rawURL: String) async {
+        guard !cloudWorkerIsBusy else { return }
+        cloudWorkerError = nil
+        cloudWorkerFeedback = nil
+
+        guard let url = CloudWorkerURL.normalized(rawURL) else {
+            cloudWorkerError = CloudWorkerError.invalidURL.errorDescription
+            return
+        }
+        guard accountSession != nil else {
+            cloudWorkerError = CloudWorkerError.missingSession.errorDescription
+            return
+        }
+
+        cloudWorkerIsBusy = true
+        defer { cloudWorkerIsBusy = false }
+
+        if demoMode, isConnected {
+            setDemoMode(false)
+        }
+        if liveWarehouses.isEmpty {
+            await refreshWarehouses()
+        }
+        guard !liveWarehouses.isEmpty, let session = accountSession else {
+            cloudWorkerError = warehouseLoadError ?? CloudWorkerError.missingWarehouses.errorDescription
+            return
+        }
+
+        let token = CloudWorkerToken.generate()
+        let client = CloudWorkerClient(baseURL: url, token: token)
+        let payload = CloudWorkerPairRequest(
+            token: token,
+            session: session,
+            filters: filters,
+            warehouses: liveWarehouses,
+            telegram: telegramConfigForWorker(),
+            telegramOffset: telegramLastUpdateID,
+            timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
+            intervalSeconds: Int(scanInterval)
+        )
+
+        do {
+            let status = try await client.pair(payload)
+            if isScanning || isHuntingPaused {
+                stopScanning()
+            }
+            cloudWorkerURL = url.absoluteString
+            cloudWorkerToken = token
+            store.saveCloudWorkerURL(url.absoluteString)
+            store.saveCloudWorkerToken(token)
+            cloudWorkerStatus = status
+            cloudWorkerLastContactAt = Date()
+            cloudWorkerError = nil
+            cloudWorkerFeedback = "Cloud worker paired. It keeps scanning when Flexbot is closed."
+            refreshCloudWorkerPolling()
+            refreshTelegramPolling()
+        } catch {
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+    }
+
+    func disconnectCloudWorker() async {
+        guard !cloudWorkerIsBusy else { return }
+        cloudWorkerIsBusy = true
+        cloudWorkerError = nil
+        cloudWorkerFeedback = nil
+
+        let client = cloudWorkerClient()
+        let wasPaired = isCloudWorkerPaired
+        clearCloudWorkerLocalState()
+
+        if let client {
+            do {
+                _ = try await client.unpair()
+                cloudWorkerFeedback = "Cloud worker disconnected."
+            } catch {
+                cloudWorkerFeedback = wasPaired
+                    ? "Disconnected on this phone. The worker couldn't be reached to stop scanning."
+                    : "Cloud worker disconnected."
+            }
+        } else {
+            cloudWorkerFeedback = "Cloud worker disconnected."
+        }
+        cloudWorkerIsBusy = false
+    }
+
+    func setCloudWorkerPaused(_ paused: Bool) async {
+        guard isCloudWorkerPaired, !cloudWorkerIsBusy else { return }
+        guard let client = cloudWorkerClient() else { return }
+
+        cloudWorkerIsBusy = true
+        cloudWorkerError = nil
+        cloudWorkerFeedback = nil
+        let previous = cloudWorkerStatus
+
+        if var optimistic = previous {
+            optimistic.isPaused = paused
+            if paused {
+                if optimistic.kind != .secured {
+                    optimistic.state = CloudWorkerKind.paused.rawValue
+                }
+                optimistic.isScanning = false
+                optimistic.message = nil
+            } else {
+                optimistic.state = CloudWorkerKind.hunting.rawValue
+                optimistic.isScanning = true
+                optimistic.message = nil
+            }
+            cloudWorkerStatus = optimistic
+        }
+
+        do {
+            let status = try await client.setPaused(paused)
+            guard isCloudWorkerPaired else {
+                cloudWorkerIsBusy = false
+                return
+            }
+            cloudWorkerStatus = status
+            cloudWorkerLastContactAt = Date()
+            cloudWorkerError = nil
+            cloudWorkerFeedback = paused ? "Cloud worker paused." : "Cloud worker resumed."
+        } catch {
+            cloudWorkerStatus = previous
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+        cloudWorkerIsBusy = false
+    }
+
+    func refreshCloudWorkerNow() async {
+        await fetchCloudWorkerStatusOnce()
+        guard isCloudWorkerPaired, cloudWorkerError == nil else { return }
+        cloudWorkerFeedback = "Cloud worker is online."
+        await syncCloudWorkerConfig(includeSession: false, includeFilters: !demoMode)
+    }
+
+    private func cloudWorkerClient() -> CloudWorkerClient? {
+        guard isCloudWorkerPaired,
+              let baseURL = CloudWorkerURL.normalized(cloudWorkerURL),
+              let token = cloudWorkerToken else {
+            return nil
+        }
+        return CloudWorkerClient(baseURL: baseURL, token: token)
+    }
+
+    private func telegramConfigForWorker() -> CloudWorkerTelegramConfig? {
+        guard let token = telegramToken(), !telegramChatID.isEmpty else { return nil }
+        return CloudWorkerTelegramConfig(botToken: token, chatID: telegramChatID)
+    }
+
+    private func syncCloudWorkerTelegramIfPaired() {
+        guard isCloudWorkerPaired else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.syncCloudWorkerConfig(includeSession: false, includeFilters: false)
+        }
+    }
+
+    private func scheduleCloudWorkerSync() {
+        guard isCloudWorkerPaired else { return }
+        cloudWorkerSyncTask?.cancel()
+        cloudWorkerSyncTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.syncCloudWorkerConfig(includeSession: false, includeFilters: !self.demoMode)
+        }
+    }
+
+    private func syncCloudWorkerConfig(includeSession: Bool, includeFilters: Bool) async {
+        guard isCloudWorkerPaired, let client = cloudWorkerClient() else { return }
+        let update = CloudWorkerConfigUpdate(
+            filters: includeFilters ? filters : nil,
+            warehouses: includeFilters ? liveWarehouses : nil,
+            session: includeSession ? accountSession : nil,
+            telegram: telegramConfigForWorker(),
+            timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
+            intervalSeconds: Int(scanInterval)
+        )
+        do {
+            let status = try await client.updateConfig(update)
+            guard isCloudWorkerPaired else { return }
+            applyCloudWorkerStatus(status)
+        } catch is CancellationError {
+            // Cancelled by a newer sync.
+        } catch {
+            if Task.isCancelled { return }
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+    }
+
+    private func refreshCloudWorkerPolling() {
+        let previous = cloudWorkerPollTask
+        previous?.cancel()
+        cloudWorkerPollTask = nil
+        guard isAppActive, isCloudWorkerPaired else { return }
+        cloudWorkerPollTask = Task { [weak self] in
+            _ = await previous?.value
+            guard !Task.isCancelled, let self else { return }
+            await self.runCloudWorkerPollLoop()
+        }
+    }
+
+    private func runCloudWorkerPollLoop() async {
+        while !Task.isCancelled && isAppActive && isCloudWorkerPaired {
+            await fetchCloudWorkerStatusOnce()
+            do {
+                try await Task.sleep(for: .seconds(3))
+            } catch {
+                break
+            }
+        }
+    }
+
+    private func fetchCloudWorkerStatusOnce() async {
+        guard let client = cloudWorkerClient() else { return }
+        do {
+            let status = try await client.fetchStatus()
+            guard isCloudWorkerPaired else { return }
+            applyCloudWorkerStatus(status)
+        } catch is CancellationError {
+            // Ignore cancelled status requests.
+        } catch {
+            if Task.isCancelled { return }
+            cloudWorkerError = CloudWorkerError.friendlyMessage(for: error)
+        }
+    }
+
+    private func applyCloudWorkerStatus(_ status: CloudWorkerStatus) {
+        cloudWorkerStatus = status
+        cloudWorkerLastContactAt = Date()
+        cloudWorkerError = nil
+        if let accepted = status.lastAccepted {
+            mergeCloudWorkerAccepted(accepted)
+        }
+    }
+
+    private func mergeCloudWorkerAccepted(_ accepted: CloudWorkerAcceptedBlock) {
+        guard !acceptedBlocks.contains(where: { $0.offer.offerId == accepted.offer.offerId }) else {
+            return
+        }
+        let block = AcceptedBlock(offer: accepted.offer, acceptedAt: accepted.acceptedAt)
+        acceptedBlocks.insert(block, at: 0)
+        if acceptedBlocks.count > 100 {
+            acceptedBlocks.removeLast(acceptedBlocks.count - 100)
+        }
+    }
+
+    private func clearCloudWorkerLocalState() {
+        cloudWorkerPollTask?.cancel()
+        cloudWorkerPollTask = nil
+        cloudWorkerSyncTask?.cancel()
+        cloudWorkerSyncTask = nil
+        cloudWorkerURL = ""
+        cloudWorkerToken = nil
+        cloudWorkerStatus = nil
+        cloudWorkerLastContactAt = nil
+        cloudWorkerError = nil
+        store.saveCloudWorkerURL(nil)
+        store.clearCloudWorkerToken()
+        refreshTelegramPolling()
+    }
+
+    private func unpairCloudWorkerAfterDisconnect() {
+        guard isCloudWorkerPaired else { return }
+        let client = cloudWorkerClient()
+        clearCloudWorkerLocalState()
+        if let client {
+            Task { _ = try? await client.unpair() }
+        }
     }
 
     // MARK: - Filters and warehouses
@@ -1579,6 +2083,9 @@ final class FlexbotModel {
                 await self?.refreshWarehouses()
             }
         }
+        if !enabled {
+            scheduleCloudWorkerSync()
+        }
     }
 
     func completeAmazonSignIn(_ result: AmazonSignInResult) async throws {
@@ -1602,6 +2109,12 @@ final class FlexbotModel {
         }
         normalizeWarehouseSelection()
         await refreshWarehouses()
+
+        if isCloudWorkerPaired {
+            await syncCloudWorkerConfig(includeSession: true, includeFilters: !demoMode)
+            await fetchCloudWorkerStatusOnce()
+            refreshCloudWorkerPolling()
+        }
     }
 
     func refreshWarehouses() async {
@@ -1640,5 +2153,6 @@ final class FlexbotModel {
         captchaAlertMessage = nil
         captchaPhase = .idle
         normalizeWarehouseSelection()
+        unpairCloudWorkerAfterDisconnect()
     }
 }

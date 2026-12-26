@@ -19,10 +19,17 @@ struct HunterView: View {
 
                 ScrollView {
                     VStack(spacing: 18) {
-                        ScannerConsoleView(
-                            onOpenSettings: { showSettings = true },
-                            onOpenFilters: onOpenFilters
-                        )
+                        if model.isCloudWorkerActive {
+                            CloudWorkerConsoleView(
+                                onOpenSettings: { showSettings = true },
+                                onOpenFilters: onOpenFilters
+                            )
+                        } else {
+                            ScannerConsoleView(
+                                onOpenSettings: { showSettings = true },
+                                onOpenFilters: onOpenFilters
+                            )
+                        }
 
                         if let latest = model.lastAcceptedBlock {
                             LatestAcceptedCard(block: latest) {
@@ -30,7 +37,9 @@ struct HunterView: View {
                             }
                         }
 
-                        LiveFeedSection()
+                        if !model.isCloudWorkerActive {
+                            LiveFeedSection()
+                        }
                     }
                     .frame(maxWidth: 620)
                     .frame(maxWidth: .infinity)

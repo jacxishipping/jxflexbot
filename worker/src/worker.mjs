@@ -1,0 +1,699 @@
+// The always-on scanning engine that lives in the cloud worker.
+
+import {
+  FlexError,
+  acceptOffer,
+  dayKey,
+  fetchOffers,
+  matchOffer,
+  refreshSession
+} from "./flex.mjs";
+import {
+  answerTelegramCallback,
+  getTelegramUpdates,
+  parseTelegramCommand,
+  sendTelegramAlert,
+  sendTelegramMessage,
+  telegramFiltersText,
+  telegramStatusText,
+  warehouseSummary
+} from "./telegram.mjs";
+
+const HEARTBEAT_INTERVAL_MS = 1000;
+
+export class FlexbotWorker {
+  constructor(store) {
+    this.store = store;
+    this.runtime = {
+      state: "idle",
+      message: null,
+      heartbeatAt: null,
+      isScanning: false,
+      isAccepting: false,
+      nextScanAt: null
+    };
+    this.fatalState = null;
+    this.seenOfferIds = new Set();
+    this.matchedNotified = new Set();
+    this.missedNotified = new Set();
+    this.acceptedOfferIds = new Set(store.data.acceptedOfferIds || []);
+    this.heartbeatTimer = null;
+    this.stopped = false;
+    this.loopPromise = null;
+    this.telegramLoopPromise = null;
+    this.wakeResolvers = new Set();
+  }
+
+  start() {
+    this.runtime.heartbeatAt = new Date().toISOString();
+    this.heartbeatTimer = setInterval(() => {
+      this.runtime.heartbeatAt = new Date().toISOString();
+    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+    this.loopPromise = this.runLoop();
+    this.telegramLoopPromise = this.runTelegramLoop();
+  }
+
+  async stop() {
+    this.stopped = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    this.wake();
+    await Promise.allSettled([this.loopPromise, this.telegramLoopPromise]);
+  }
+
+  pair(token, payload) {
+    this.store.setPairingToken(token);
+    this.applyConfig(payload, { persist: false });
+    this.store.data.paused = false;
+    this.store.data.autoPaused = false;
+    this.fatalState = null;
+    this.seenOfferIds.clear();
+    this.matchedNotified.clear();
+    this.missedNotified.clear();
+    this.acceptedOfferIds = new Set();
+    this.store.data.acceptedOfferIds = [];
+    this.store.data.lastAccepted = null;
+    this.store.data.stats = { dayKey: null, scans: 0, offersSeen: 0, matches: 0, secured: 0 };
+    this.store.data.lastScanAt = null;
+    this.store.data.telegramUpdateOffset = Number(payload.telegramOffset) || 0;
+    this.runtime.state = this.store.data.session ? "hunting" : "idle";
+    this.runtime.message = null;
+    this.runtime.isAccepting = false;
+    this.runtime.isScanning = false;
+    this.runtime.nextScanAt = null;
+    this.store.save();
+    return this.status();
+  }
+
+  applyConfig(payload = {}, { persist = true } = {}) {
+    const data = this.store.data;
+    const previous = JSON.stringify({
+      filters: data.filters,
+      warehouses: data.warehouses,
+      session: data.session,
+      telegram: data.telegram,
+      timezoneOffsetMinutes: data.timezoneOffsetMinutes,
+      intervalSeconds: data.intervalSeconds
+    });
+
+    if ("session" in payload) {
+      data.session = typeof payload.session === "object" && payload.session !== null
+        ? payload.session
+        : null;
+      if (data.session && typeof data.session.accessToken === "string") {
+        this.fatalState = null;
+        if (!data.paused && this.runtime.state !== "secured") {
+          this.runtime.state = "hunting";
+          this.runtime.message = null;
+        }
+      }
+    }
+
+    if ("filters" in payload && typeof payload.filters === "object" && payload.filters !== null) {
+      data.filters = {
+        minPay: finiteOr(payload.filters.minPay, 0),
+        minDurationMinutes: Math.round(finiteOr(payload.filters.minDurationMinutes, 0)),
+        startMinutes: Math.round(finiteOr(payload.filters.startMinutes, 0)),
+        endMinutes: Math.round(finiteOr(payload.filters.endMinutes, 1439)),
+        warehouseIDs: Array.isArray(payload.filters.warehouseIDs)
+          ? payload.filters.warehouseIDs.filter((id) => typeof id === "string")
+          : []
+      };
+    }
+
+    if ("warehouses" in payload && Array.isArray(payload.warehouses)) {
+      data.warehouses = payload.warehouses
+        .filter((warehouse) => warehouse && typeof warehouse.id === "string")
+        .map((warehouse) => ({
+          id: warehouse.id,
+          name: typeof warehouse.name === "string" && warehouse.name
+            ? warehouse.name
+            : `Warehouse ${warehouse.id.slice(0, 6)}`
+        }));
+    }
+
+    if ("telegram" in payload) {
+      const telegram = payload.telegram;
+      const previous = data.telegram;
+      const next = telegram && typeof telegram.botToken === "string" && telegram.botToken.trim()
+        ? {
+            botToken: telegram.botToken.trim(),
+            chatID: typeof telegram.chatID === "string" ? telegram.chatID.trim() : String(telegram.chatID || "")
+          }
+        : null;
+      if (previous?.botToken !== next?.botToken || previous?.chatID !== next?.chatID) {
+        data.telegramUpdateOffset = 0;
+      }
+      data.telegram = next;
+    }
+
+    if ("timezoneOffsetMinutes" in payload) {
+      data.timezoneOffsetMinutes = Math.round(finiteOr(payload.timezoneOffsetMinutes, 0));
+    }
+
+    if ("intervalSeconds" in payload) {
+      data.intervalSeconds = Math.min(60, Math.max(1, Math.round(finiteOr(payload.intervalSeconds, 2))));
+    }
+
+    const current = JSON.stringify({
+      filters: data.filters,
+      warehouses: data.warehouses,
+      session: data.session,
+      telegram: data.telegram,
+      timezoneOffsetMinutes: data.timezoneOffsetMinutes,
+      intervalSeconds: data.intervalSeconds
+    });
+
+    if (persist && current !== previous) {
+      this.store.save();
+    }
+    if ("session" in payload || "filters" in payload || "warehouses" in payload) {
+      this.wake();
+    }
+  }
+
+  pause() {
+    const data = this.store.data;
+    data.paused = true;
+    data.autoPaused = false;
+    this.runtime.state = "paused";
+    this.runtime.message = null;
+    this.runtime.isScanning = false;
+    this.runtime.nextScanAt = null;
+    this.wake();
+    this.store.save();
+    return this.status();
+  }
+
+  resume() {
+    const data = this.store.data;
+    data.paused = false;
+    data.autoPaused = false;
+    this.fatalState = null;
+    if (!data.session) {
+      this.runtime.state = "error";
+      this.runtime.message = "No Amazon Flex session is connected.";
+    } else {
+      this.runtime.state = "hunting";
+      this.runtime.message = null;
+    }
+    this.wake();
+    this.store.save();
+    return this.status();
+  }
+
+  unpair() {
+    this.fatalState = null;
+    this.seenOfferIds.clear();
+    this.matchedNotified.clear();
+    this.missedNotified.clear();
+    this.acceptedOfferIds.clear();
+    this.store.clearPairing();
+    this.runtime.state = "idle";
+    this.runtime.message = null;
+    this.runtime.isScanning = false;
+    this.runtime.isAccepting = false;
+    this.runtime.nextScanAt = null;
+    this.wake();
+    return this.status();
+  }
+
+  status() {
+    const data = this.store.data;
+    const paired = this.store.isPaired();
+    this.ensureDailyStats(new Date());
+    let state;
+    if (!paired) {
+      state = "idle";
+    } else if (data.paused) {
+      state = data.autoPaused ? "secured" : "paused";
+    } else if (this.fatalState) {
+      state = this.fatalState;
+    } else {
+      state = this.runtime.state;
+    }
+    const scanning = paired && state === "hunting" && !data.paused;
+    return {
+      paired,
+      state,
+      message: this.fatalMessage() || this.runtime.message,
+      isPaused: Boolean(data.paused),
+      isScanning: scanning,
+      isAccepting: Boolean(this.runtime.isAccepting),
+      heartbeatAt: this.runtime.heartbeatAt || new Date().toISOString(),
+      lastScanAt: data.lastScanAt,
+      nextScanAt: scanning ? this.runtime.nextScanAt : null,
+      scansToday: data.stats.scans,
+      offersSeenToday: data.stats.offersSeen,
+      matchesToday: data.stats.matches,
+      securedToday: data.stats.secured,
+      lastAccepted: data.lastAccepted,
+      intervalSeconds: data.intervalSeconds,
+      hasSession: Boolean(data.session)
+    };
+  }
+
+  fatalMessage() {
+    if (this.fatalState === "session_expired") {
+      return "Amazon session expired. Reconnect Amazon Flex in Flexbot Settings.";
+    }
+    if (this.fatalState === "verification_required") {
+      return "Amazon asked for verification. Reconnect Amazon Flex in Flexbot Settings.";
+    }
+    return null;
+  }
+
+  ensureDailyStats(now) {
+    const offset = this.store.data.timezoneOffsetMinutes || 0;
+    const key = dayKey(now, offset);
+    if (this.store.data.stats.dayKey !== key) {
+      this.store.data.stats = {
+        dayKey: key,
+        scans: 0,
+        offersSeen: 0,
+        matches: 0,
+        secured: 0
+      };
+      this.store.save();
+    }
+  }
+
+  async runLoop() {
+    let networkFailures = 0;
+
+    while (!this.stopped) {
+      await this.sleep(250);
+      const data = this.store.data;
+
+      if (!this.store.isPaired()) {
+        this.runtime.state = "idle";
+        this.runtime.isScanning = false;
+        continue;
+      }
+      if (data.paused) {
+        this.runtime.isScanning = false;
+        this.runtime.nextScanAt = null;
+        if (this.runtime.state !== "secured") {
+          this.runtime.state = "paused";
+        }
+        continue;
+      }
+      if (this.fatalState) {
+        this.runtime.state = this.fatalState;
+        this.runtime.isScanning = false;
+        this.runtime.nextScanAt = null;
+        continue;
+      }
+      if (!data.session || !data.filters || !Array.isArray(data.warehouses) || data.warehouses.length === 0) {
+        this.runtime.state = "error";
+        this.runtime.message = "Waiting for Flexbot to send the connected account and filters.";
+        this.runtime.isScanning = false;
+        await this.sleep(1000);
+        continue;
+      }
+
+      this.runtime.state = "hunting";
+      this.runtime.message = null;
+      this.runtime.isScanning = true;
+      const scanStartedAt = Date.now();
+      this.runtime.nextScanAt = null;
+
+      let offers;
+      try {
+        offers = await this.withSession((session) =>
+          fetchOffers(session, data.filters, data.warehouses)
+        );
+      } catch (error) {
+        this.runtime.isScanning = false;
+        const outcome = this.handleScanFailure(error, networkFailures);
+        networkFailures = outcome.networkFailures;
+        if (outcome.delayMs > 0) await this.sleep(outcome.delayMs);
+        continue;
+      }
+
+      networkFailures = 0;
+      if (this.stopped) break;
+      if (data.paused) continue;
+
+      const now = new Date();
+      this.ensureDailyStats(now);
+      data.lastScanAt = now.toISOString();
+      data.stats.scans += 1;
+
+      let haltedForAccept = false;
+      let breakLoopDelay = null;
+
+      for (const offer of offers) {
+        if (this.stopped) break;
+        if (data.paused) break;
+
+        if (!this.seenOfferIds.has(offer.offerId)) {
+          this.seenOfferIds.add(offer.offerId);
+          data.stats.offersSeen += 1;
+        }
+
+        const result = matchOffer(offer, data.filters, data.timezoneOffsetMinutes || 0);
+        if (!result.matched) continue;
+        if (this.acceptedOfferIds.has(offer.offerId)) continue;
+
+        if (!this.matchedNotified.has(offer.offerId)) {
+          this.matchedNotified.add(offer.offerId);
+          data.stats.matches += 1;
+          this.sendAlertSafely("matched", offer);
+        }
+
+        this.runtime.isAccepting = true;
+        try {
+          await this.withSession((session) => acceptOffer(session, offer.offerId));
+          this.runtime.isAccepting = false;
+
+          const acceptedAt = new Date().toISOString();
+          data.lastAccepted = { offer, acceptedAt };
+          data.stats.secured += 1;
+          this.acceptedOfferIds.add(offer.offerId);
+          data.acceptedOfferIds = [...this.acceptedOfferIds].slice(-200);
+          data.paused = true;
+          data.autoPaused = true;
+          this.runtime.state = "secured";
+          this.runtime.message = "Block secured.";
+          this.runtime.isScanning = false;
+          this.runtime.nextScanAt = null;
+          this.store.save();
+          this.sendAlertSafely("accepted", offer);
+          haltedForAccept = true;
+          break;
+        } catch (error) {
+          this.runtime.isAccepting = false;
+          const reason = acceptFailureReason(error);
+          const shouldHalt = this.handleAcceptFailure(error, offer, reason);
+          if (shouldHalt) {
+            haltedForAccept = true;
+            break;
+          }
+        }
+      }
+
+      const elapsed = Date.now() - scanStartedAt;
+      const intervalMs = Math.max(500, (data.intervalSeconds || 2) * 1000);
+      const remaining = Math.max(200, intervalMs - elapsed);
+      if (!haltedForAccept && !this.fatalState && !data.paused && breakLoopDelay === null) {
+        this.runtime.nextScanAt = new Date(Date.now() + remaining).toISOString();
+        this.store.save();
+        await this.sleep(remaining);
+      } else if (breakLoopDelay !== null) {
+        await this.sleep(breakLoopDelay);
+      }
+    }
+  }
+
+  handleScanFailure(error, networkFailures) {
+    this.runtime.isScanning = false;
+    if (error instanceof FlexError) {
+      if (error.kind === "session_expired" || error.kind === "unauthorized") {
+        this.fatalState = "session_expired";
+        this.runtime.state = "session_expired";
+        this.runtime.message = this.fatalMessage();
+        return { networkFailures: 0, delayMs: 250 };
+      }
+      if (error.kind === "verification_required") {
+        this.fatalState = "verification_required";
+        this.runtime.state = "verification_required";
+        this.runtime.message = this.fatalMessage();
+        return { networkFailures: 0, delayMs: 250 };
+      }
+      if (error.kind === "rate_limited") {
+        this.runtime.state = "hunting";
+        this.runtime.message = "Amazon is rate limiting scans. Cooling down for 15 seconds.";
+        return { networkFailures: 0, delayMs: 15000 };
+      }
+      if (error.kind === "network") {
+        const failures = networkFailures + 1;
+        this.runtime.state = "reconnecting";
+        this.runtime.message = `${error.message} Reconnecting…`;
+        return { networkFailures: failures, delayMs: Math.min(60000, 2000 * 2 ** Math.min(failures - 1, 5)) };
+      }
+      this.runtime.state = "error";
+      this.runtime.message = error.message;
+      return { networkFailures: networkFailures + 1, delayMs: 5000 };
+    }
+    this.runtime.state = "error";
+    this.runtime.message = "Worker scan failed. Retrying…";
+    return { networkFailures: networkFailures + 1, delayMs: 5000 };
+  }
+
+  handleAcceptFailure(error, offer, reason) {
+    const data = this.store.data;
+    if (error instanceof FlexError) {
+      if (error.kind === "session_expired" || error.kind === "unauthorized") {
+        this.fatalState = "session_expired";
+        this.runtime.state = "session_expired";
+        this.runtime.message = this.fatalMessage();
+        this.sendAlertOnce("missed", offer, reason);
+        return true;
+      }
+      if (error.kind === "verification_required") {
+        this.fatalState = "verification_required";
+        this.runtime.state = "verification_required";
+        this.runtime.message = this.fatalMessage();
+        this.sendAlertOnce("missed", offer, reason);
+        return true;
+      }
+      if (error.kind === "rate_limited") {
+        this.runtime.message = "Amazon is rate limiting accepts. Cooling down for 15 seconds.";
+        return false;
+      }
+    }
+    this.sendAlertOnce("missed", offer, reason);
+    data.lastScanAt = new Date().toISOString();
+    return false;
+  }
+
+  sendAlertOnce(kind, offer, reason) {
+    if (this.missedNotified.has(offer.offerId)) return;
+    this.missedNotified.add(offer.offerId);
+    this.sendAlertSafely(kind, offer, reason);
+  }
+
+  async runTelegramLoop() {
+    while (!this.stopped) {
+      const data = this.store.data;
+      const telegram = data.telegram;
+      if (!this.store.isPaired() || !telegram?.botToken || !telegram?.chatID) {
+        await this.sleep(1000);
+        continue;
+      }
+      try {
+        const updates = await getTelegramUpdates(telegram, data.telegramUpdateOffset || 0);
+        if (this.stopped) break;
+        for (const update of updates) {
+          const updateId = Number(update.update_id || 0);
+          if (updateId > (data.telegramUpdateOffset || 0)) {
+            data.telegramUpdateOffset = updateId;
+            this.store.save();
+          }
+          await this.handleTelegramUpdate(update, telegram);
+        }
+      } catch {
+        if (this.stopped) break;
+        await this.sleep(5000);
+      }
+    }
+  }
+
+  async handleTelegramUpdate(update, telegram) {
+    const chatID = String(
+      update?.message?.chat?.id ??
+      update?.callback_query?.message?.chat?.id ??
+      ""
+    );
+    if (!chatID || chatID !== String(telegram.chatID)) return;
+
+    const callback = update.callback_query;
+    if (callback) {
+      const action = String(callback.data || "").toLowerCase();
+      if (action === "pause") {
+        const wasPaused = this.store.data.paused;
+        if (!wasPaused) this.pause();
+        await answerTelegramCallback(telegram, callback.id, wasPaused ? "Already paused" : "Paused");
+        await sendTelegramMessage(
+          telegram,
+          wasPaused
+            ? "Flexbot is already paused. Send /resume to continue."
+            : "Paused. Flexbot is not hunting. Send /resume to continue."
+        );
+      } else if (action === "resume") {
+        const result = this.resume();
+        await answerTelegramCallback(telegram, callback.id, result.isScanning ? "Hunting" : "Resumed");
+        await sendTelegramMessage(
+          telegram,
+          result.isScanning
+            ? "Hunting resumed. Flexbot is watching for blocks that match your filters."
+            : "Flexbot couldn't start hunting. Check Amazon Flex in Flexbot Settings."
+        );
+      } else {
+        await answerTelegramCallback(telegram, callback.id);
+      }
+      return;
+    }
+
+    const command = parseTelegramCommand(update?.message?.text);
+    if (!command) return;
+
+    let reply;
+    switch (command) {
+      case "start":
+        reply = "Flexbot cloud worker is connected to this chat.\nCommands: /status · /pause · /resume · /filters · /stop";
+        break;
+      case "status":
+        reply = telegramStatusText(this.telegramStateSnapshot());
+        break;
+      case "filters":
+        reply = telegramFiltersText(
+          this.store.data.filters || {},
+          warehouseSummary(this.store.data.filters, this.store.data.warehouses)
+        );
+        break;
+      case "pause":
+        if (this.store.data.paused) {
+          reply = "Flexbot is already paused. Send /resume to continue.";
+        } else {
+          this.pause();
+          reply = "Paused. Flexbot is not hunting. Send /resume to continue.";
+        }
+        break;
+      case "resume": {
+        const result = this.resume();
+        reply = result.isScanning
+          ? "Hunting resumed. Flexbot is watching for blocks that match your filters."
+          : "Flexbot couldn't start hunting. Check Amazon Flex in Flexbot Settings.";
+        break;
+      }
+      case "stop":
+        if (this.store.data.paused) {
+          reply = "Flexbot is already stopped. Send /resume to start hunting.";
+        } else {
+          this.pause();
+          reply = "Stopped. Flexbot is idle. Send /resume to hunt again.";
+        }
+        break;
+      default:
+        reply = "Available commands: /status · /pause · /resume · /filters · /stop";
+        break;
+    }
+    await sendTelegramMessage(telegram, reply);
+  }
+
+  telegramStateSnapshot() {
+    const status = this.status();
+    const data = this.store.data;
+    const filters = data.filters || {
+      minPay: 0,
+      minDurationMinutes: 0,
+      startMinutes: 0,
+      endMinutes: 1439,
+      warehouseIDs: []
+    };
+    const summary = warehouseSummary(filters, data.warehouses);
+    let stateTitle;
+    if (!status.paired) stateTitle = "Idle";
+    else if (data.paused && data.autoPaused) stateTitle = "Block secured";
+    else if (data.paused) stateTitle = "Paused";
+    else if (status.state === "session_expired") stateTitle = "Amazon session expired";
+    else if (status.state === "verification_required") stateTitle = "Verification required";
+    else if (status.state === "reconnecting") stateTitle = "Reconnecting";
+    else if (status.state === "error") stateTitle = "Worker error";
+    else if (status.isScanning) stateTitle = "Hunting blocks";
+    else stateTitle = "Idle";
+    return {
+      stateTitle,
+      modeTitle: "Cloud worker · Amazon Flex",
+      scansToday: status.scansToday,
+      offersSeenToday: status.offersSeenToday,
+      matchesToday: status.matchesToday,
+      securedToday: status.securedToday,
+      lastScanAt: status.lastScanAt,
+      filters,
+      warehouseSummary: summary
+    };
+  }
+
+  sendAlertSafely(kind, offer, reason) {
+    const telegram = this.store.data.telegram;
+    if (!telegram?.botToken || !telegram?.chatID) return;
+    sendTelegramAlert(telegram, kind, offer, reason).catch((error) => {
+      console.error(`Telegram alert failed: ${error.message}`);
+    });
+  }
+
+  async withSession(operation) {
+    const session = this.store.data.session;
+    if (!session) {
+      throw new FlexError("session_expired", "No Amazon Flex session is connected.");
+    }
+    try {
+      return await operation(session);
+    } catch (error) {
+      if (error instanceof FlexError && error.kind === "unauthorized") {
+        const refreshed = await refreshSession(session);
+        this.store.data.session = refreshed;
+        this.store.save();
+        try {
+          return await operation(refreshed);
+        } catch (retryError) {
+          if (retryError instanceof FlexError && retryError.kind === "unauthorized") {
+            throw new FlexError("session_expired", "Amazon session expired.");
+          }
+          throw retryError;
+        }
+      }
+      throw error;
+    }
+  }
+
+  sleep(ms) {
+    if (this.stopped || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.wakeResolvers.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      this.wakeResolvers.add(finish);
+    });
+  }
+
+  wake() {
+    const resolvers = [...this.wakeResolvers];
+    this.wakeResolvers.clear();
+    for (const resolver of resolvers) resolver();
+  }
+}
+
+function acceptFailureReason(error) {
+  if (error instanceof FlexError) {
+    switch (error.kind) {
+      case "offer_unavailable":
+        return "That block was no longer available.";
+      case "rate_limited":
+        return "Amazon was rate limiting accepts.";
+      case "verification_required":
+        return "Amazon asked for verification.";
+      case "session_expired":
+      case "unauthorized":
+        return "Amazon session expired.";
+      default:
+        return error.message;
+    }
+  }
+  return "Flexbot couldn't accept that block.";
+}
+
+function finiteOr(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}

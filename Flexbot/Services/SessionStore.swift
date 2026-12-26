@@ -28,9 +28,11 @@ struct SessionStore {
         static let captchaStats = "flexbot.captcha.stats"
         static let telegramChatID = "flexbot.telegram.chatID"
         static let telegramLastUpdateID = "flexbot.telegram.lastUpdateID"
+        static let cloudWorkerURL = "flexbot.cloudWorker.url"
     }
 
     private var sessionAccount: String { "account-session" }
+    private var workerTokenAccount: String { "cloud-worker-token" }
 
     // MARK: - Keychain session
 
@@ -74,11 +76,48 @@ struct SessionStore {
         SecItemDelete(query as CFDictionary)
     }
 
+    // MARK: - Cloud worker pairing token
+
+    func loadCloudWorkerToken() -> String? {
+        let query = keychainQuery(account: workerTokenAccount)
+        var queryWithReturn = query
+        queryWithReturn[kSecReturnData as String] = true
+        queryWithReturn[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(queryWithReturn as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let token = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return token
+    }
+
+    @discardableResult
+    func saveCloudWorkerToken(_ token: String) -> Bool {
+        guard let data = token.data(using: .utf8) else { return false }
+        SecItemDelete(keychainQuery(account: workerTokenAccount) as CFDictionary)
+
+        var addQuery = keychainQuery(account: workerTokenAccount)
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    func clearCloudWorkerToken() {
+        SecItemDelete(keychainQuery(account: workerTokenAccount) as CFDictionary)
+    }
+
     private var keychainBaseQuery: [String: Any] {
+        keychainQuery(account: sessionAccount)
+    }
+
+    private func keychainQuery(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: sessionAccount
+            kSecAttrAccount as String: account
         ]
     }
 
@@ -175,5 +214,19 @@ struct SessionStore {
 
     func saveTelegramLastUpdateID(_ id: Int) {
         defaults.set(id, forKey: DefaultsKey.telegramLastUpdateID)
+    }
+
+    // MARK: - Cloud worker
+
+    func loadCloudWorkerURL() -> String? {
+        defaults.string(forKey: DefaultsKey.cloudWorkerURL)
+    }
+
+    func saveCloudWorkerURL(_ value: String?) {
+        if let value, !value.isEmpty {
+            defaults.set(value, forKey: DefaultsKey.cloudWorkerURL)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.cloudWorkerURL)
+        }
     }
 }
