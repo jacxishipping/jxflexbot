@@ -34,6 +34,8 @@ Set `PORT` if the host provides one. Set `WORKER_DATA_DIR` to the mounted persis
 
 Deploy the `worker/` folder to any always-on Node.js host that provides a public HTTPS URL and persistent storage (for example Render's Docker service with a disk at `/data`, Fly.io with a volume, Railway, or a small VPS). Once it is running, open Flexbot → Settings → Cloud worker, paste the `https://…` URL, and tap **Connect worker**.
 
+The same HTTPS address serves **Flexbot Console**, a same-origin Web dashboard for worker status, pause/resume, filters, Amazon session replacement, Telegram settings and disconnect. Enter the pairing token in the browser; the Web app keeps it only in the current tab's session storage and never returns stored secret values.
+
 ## API
 
 | Method | Path | Auth | Purpose |
@@ -52,3 +54,11 @@ Deploy the `worker/` folder to any always-on Node.js host that provides a public
 cd worker
 npm test
 ```
+
+Build a static copy of the Web app with:
+
+```bash
+npm run build
+```
+
+The production worker serves `web/` directly. `build/web/` is an artifact for static hosting or Revyl Web validation and is not required to run the worker.

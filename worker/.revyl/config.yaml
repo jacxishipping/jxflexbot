@@ -1,0 +1,23 @@
+project:
+    id: fd7270c8-6bc6-46d3-83b1-397962b8fe83
+session:
+    idle_timeout_seconds: 1800
+build:
+    profiles:
+        preview:
+            web:
+                app_id: 02f2e59a-6caa-4ada-89cf-e8b2b6a48497
+                setup_commands:
+                    - npm ci
+                build_commands:
+                    - npm run build
+                output_path: build/web
+pr_review:
+    enabled: true
+    build:
+        kind: revyl
+        profile: preview
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl

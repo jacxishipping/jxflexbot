@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#090d12">
+    <meta name="description" content="Flexbot cloud worker control dashboard">
+    <title>Flexbot Console</title>
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">▰</span>
+          <div>
+            <p class="eyebrow">Cloud control</p>
+            <h1>Flexbot Console</h1>
+          </div>
+        </div>
+        <span id="connection-badge" class="badge neutral">Not connected</span>
+      </header>
+
+      <section id="message" class="message" role="status" aria-live="polite" hidden></section>
+
+      <section id="connect-panel" class="panel connect-panel">
+        <p class="eyebrow">Secure connection</p>
+        <h2>Open your worker</h2>
+        <p class="muted">Enter the pairing token generated in Flexbot. It remains in this browser tab and is never included in page URLs.</p>
+        <form id="connect-form" class="stack">
+          <label>
+            Pairing token
+            <input id="pairing-token" type="password" autocomplete="off" minlength="16" required placeholder="Paste pairing token">
+          </label>
+          <button class="primary" type="submit">Connect</button>
+        </form>
+      </section>
+
+      <section id="pair-panel" class="panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">First-time setup</p>
+            <h2>Pair this worker</h2>
+          </div>
+        </div>
+        <p class="muted">The worker is not paired. Provide the same pairing token used by Flexbot plus an Amazon session and initial hunting settings.</p>
+        <form id="pair-form" class="form-grid">
+          <label>
+            Access token
+            <textarea name="accessToken" rows="3" required autocomplete="off"></textarea>
+          </label>
+          <label>
+            Refresh token
+            <textarea name="refreshToken" rows="3" required autocomplete="off"></textarea>
+          </label>
+          <label class="wide">
+            Cookie header
+            <textarea name="cookieHeader" rows="3" autocomplete="off" placeholder="Optional"></textarea>
+          </label>
+          <label>
+            Instance ID
+            <input name="instanceId" required autocomplete="off">
+          </label>
+          <label>
+            Minimum pay
+            <input name="minPay" type="number" min="0" step="0.01" value="70" required>
+          </label>
+          <label>
+            Minimum duration (minutes)
+            <input name="minDurationMinutes" type="number" min="1" max="1440" value="180" required>
+          </label>
+          <label>
+            Warehouse IDs
+            <input name="warehouseIDs" required placeholder="dlv2, dlv4">
+          </label>
+          <label>
+            Start time
+            <input name="startTime" type="time" value="06:00" required>
+          </label>
+          <label>
+            End time
+            <input name="endTime" type="time" value="22:00" required>
+          </label>
+          <button class="primary wide" type="submit">Pair and start</button>
+        </form>
+      </section>
+
+      <div id="dashboard" hidden>
+        <section class="summary-grid" aria-label="Worker summary">
+          <article class="metric"><span>State</span><strong id="state-value">—</strong></article>
+          <article class="metric"><span>Scans today</span><strong id="scans-value">0</strong></article>
+          <article class="metric"><span>Offers seen</span><strong id="offers-value">0</strong></article>
+          <article class="metric"><span>Secured</span><strong id="secured-value">0</strong></article>
+        </section>
+
+        <section class="panel action-panel">
+          <div>
+            <p class="eyebrow">Worker controls</p>
+            <h2 id="worker-title">Cloud worker</h2>
+            <p id="worker-message" class="muted">Waiting for status.</p>
+            <p id="last-scan" class="small muted">Last scan: never</p>
+          </div>
+          <div class="actions">
+            <button id="pause-button" class="primary">Pause</button>
+            <button id="resume-button" class="secondary">Resume</button>
+            <button id="refresh-button" class="secondary">Refresh</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="section-heading">
+            <div><p class="eyebrow">Hunting</p><h2>Filters and worker</h2></div>
+          </div>
+          <form id="filters-form" class="form-grid">
+            <label>
+              Minimum pay
+              <input id="min-pay" name="minPay" type="number" min="0" step="0.01" required>
+            </label>
+            <label>
+              Minimum duration
+              <input id="min-duration" name="minDurationMinutes" type="number" min="1" max="1440" required>
+            </label>
+            <label>
+              Start time
+              <input id="start-time" name="startTime" type="time" required>
+            </label>
+            <label>
+              End time
+              <input id="end-time" name="endTime" type="time" required>
+            </label>
+            <label>
+              Warehouse IDs
+              <input id="warehouse-ids" name="warehouseIDs" placeholder="dlv2, dlv4" required>
+            </label>
+            <label>
+              Scan interval (seconds)
+              <input id="interval-seconds" name="intervalSeconds" type="number" min="1" max="60" required>
+            </label>
+            <button class="primary wide" type="submit">Save hunting settings</button>
+          </form>
+        </section>
+
+        <section class="panel-grid">
+          <article class="panel">
+            <p class="eyebrow">Amazon Flex</p>
+            <h2>Replace session</h2>
+            <p class="muted">Stored values are never displayed. Submit new values only when reconnecting or rotating a session.</p>
+            <form id="session-form" class="stack">
+              <label>Access token<input name="accessToken" type="password" autocomplete="off" required></label>
+              <label>Refresh token<input name="refreshToken" type="password" autocomplete="off" required></label>
+              <label>Cookie header<textarea name="cookieHeader" rows="3" autocomplete="off"></textarea></label>
+              <label>Instance ID<input name="instanceId" autocomplete="off" required></label>
+              <button class="primary" type="submit">Save session</button>
+            </form>
+          </article>
+
+          <article class="panel">
+            <p class="eyebrow">Notifications</p>
+            <h2>Telegram</h2>
+            <p id="telegram-status" class="muted">Not configured.</p>
+            <form id="telegram-form" class="stack">
+              <label>Bot token<input id="telegram-token" name="botToken" type="password" autocomplete="off" placeholder="Required to add or rotate"></label>
+              <label>Chat ID<input id="telegram-chat" name="chatID" inputmode="numeric" required></label>
+              <div class="actions">
+                <button class="primary" type="submit">Save Telegram</button>
+                <button id="clear-telegram" class="secondary" type="button">Remove Telegram</button>
+              </div>
+            </form>
+          </article>
+        </section>
+
+        <section class="panel danger-panel">
+          <div>
+            <p class="eyebrow">Worker access</p>
+            <h2>Disconnect</h2>
+            <p class="muted">Clears the stored Amazon session, filters, warehouses, pairing token, and Telegram settings from the worker.</p>
+          </div>
+          <button id="disconnect-button" class="danger">Disconnect worker</button>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

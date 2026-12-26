@@ -134,6 +134,42 @@ test("worker pairs, pauses, resumes and unpairs", () => {
       warehouses: [{ id: "dlv2", name: "DLV2 · North Valley Station" }],
       timezoneOffsetMinutes: -420
     });
+
+    test("worker exposes safe dashboard state and rotates Telegram without returning tokens", () => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), "flexbot-worker-dashboard-"));
+      try {
+        const store = new StateStore(directory);
+        const worker = new FlexbotWorker(store);
+        worker.pair("pairing-token-123456", {
+          session: {
+            refreshToken: "refresh",
+            accessToken: "access",
+            cookieHeader: "",
+            instanceId: "instance",
+            connectedAt: new Date().toISOString()
+          },
+          filters: filters(),
+          warehouses: [{ id: "dlv2", name: "DLV2" }],
+          telegram: { botToken: "telegram-secret", chatID: "123" }
+        });
+
+        const status = worker.status();
+        assert.equal(status.telegramConfigured, true);
+        assert.equal(status.telegramChatID, "123");
+        assert.equal(status.botToken, undefined);
+        assert.deepEqual(status.filters, filters());
+
+        worker.applyConfig({ telegram: { chatID: "456" } });
+        assert.equal(store.data.telegram.botToken, "telegram-secret");
+        assert.equal(store.data.telegram.chatID, "456");
+
+        worker.applyConfig({ telegram: null });
+        assert.equal(store.data.telegram, null);
+        assert.equal(worker.status().telegramConfigured, false);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
     assert.equal(paired.paired, true);
     assert.equal(paired.state, "hunting");
     assert.equal(paired.isScanning, true);

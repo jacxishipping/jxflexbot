@@ -1,11 +1,20 @@
 // HTTP API for the Flexbot always-on cloud worker.
 
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { StateStore } from "./src/store.mjs";
 import { FlexbotWorker } from "./src/worker.mjs";
 
 const PORT = Number(process.env.PORT || 8080);
 const MAX_BODY_BYTES = 1024 * 1024;
+const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
+const WEB_FILES = new Map([
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/app.css", ["app.css", "text/css; charset=utf-8"]],
+  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]]
+]);
 
 const store = new StateStore();
 const worker = new FlexbotWorker(store);
@@ -19,9 +28,8 @@ const server = createServer(async (request, response) => {
     if (method === "GET" && url.pathname === "/health") {
       return sendJson(response, 200, { ok: true, service: "flexbot-worker" });
     }
-    if (method === "GET" && url.pathname === "/") {
-      response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-      return response.end("Flexbot worker is running.\n");
+    if (method === "GET" && WEB_FILES.has(url.pathname)) {
+      return serveWebFile(response, url.pathname);
     }
 
     if (method === "POST" && url.pathname === "/v1/pair") {
@@ -59,6 +67,9 @@ const server = createServer(async (request, response) => {
 
     if ((method === "PUT" || method === "POST") && url.pathname === "/v1/config") {
       const body = await readJson(request);
+      if (!isValidConfigUpdate(body)) {
+        return sendJson(response, 400, { ok: false, error: "Invalid worker configuration." });
+      }
       worker.applyConfig(body);
       return sendJson(response, 200, { ok: true, status: worker.status() });
     }
@@ -116,6 +127,62 @@ function isValidPairPayload(body) {
   if (typeof body.filters !== "object" || body.filters === null) return false;
   if (!Array.isArray(body.warehouses) || body.warehouses.length === 0) return false;
   return true;
+}
+
+function isValidConfigUpdate(body) {
+  if ("session" in body) {
+    if (body.session !== null && !isValidSession(body.session)) return false;
+  }
+  if ("filters" in body) {
+    const filters = body.filters;
+    if (!filters || typeof filters !== "object") return false;
+    if (!Number.isFinite(Number(filters.minPay))) return false;
+    if (!Number.isFinite(Number(filters.minDurationMinutes))) return false;
+    if (!Number.isFinite(Number(filters.startMinutes)) || !Number.isFinite(Number(filters.endMinutes))) return false;
+    if (!Array.isArray(filters.warehouseIDs)) return false;
+  }
+  if ("warehouses" in body) {
+    if (!Array.isArray(body.warehouses)) return false;
+  }
+  if ("telegram" in body) {
+    const telegram = body.telegram;
+    if (telegram !== null && (!telegram || typeof telegram !== "object")) return false;
+    if (telegram?.chatID !== undefined && typeof telegram.chatID !== "string") return false;
+  }
+  return true;
+}
+
+function isValidSession(session) {
+  return session
+    && typeof session === "object"
+    && typeof session.refreshToken === "string"
+    && session.refreshToken.trim()
+    && typeof session.accessToken === "string"
+    && session.accessToken.trim()
+    && typeof session.instanceId === "string"
+    && session.instanceId.trim();
+}
+
+async function serveWebFile(response, pathname) {
+  const [filename, contentType] = WEB_FILES.get(pathname);
+  try {
+    const body = await readFile(path.join(WEB_DIR, filename));
+    response.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY"
+    });
+    response.end(body);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return sendJson(response, 503, { ok: false, error: "The Web console is not installed." });
+    }
+    throw error;
+  }
 }
 
 function sendJson(response, statusCode, payload) {

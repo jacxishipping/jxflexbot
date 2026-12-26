@@ -136,12 +136,16 @@ export class FlexbotWorker {
     if ("telegram" in payload) {
       const telegram = payload.telegram;
       const previous = data.telegram;
-      const next = telegram && typeof telegram.botToken === "string" && telegram.botToken.trim()
-        ? {
-            botToken: telegram.botToken.trim(),
-            chatID: typeof telegram.chatID === "string" ? telegram.chatID.trim() : String(telegram.chatID || "")
-          }
-        : null;
+      let next = null;
+      if (telegram && typeof telegram === "object") {
+        const suppliedToken = typeof telegram.botToken === "string" ? telegram.botToken.trim() : "";
+        const token = suppliedToken || previous?.botToken || "";
+        const suppliedChatID = telegram.chatID === undefined ? undefined : String(telegram.chatID || "").trim();
+        const chatID = suppliedChatID ?? previous?.chatID ?? "";
+        if (token) {
+          next = { botToken: token, chatID };
+        }
+      }
       if (previous?.botToken !== next?.botToken || previous?.chatID !== next?.chatID) {
         data.telegramUpdateOffset = 0;
       }
@@ -250,7 +254,12 @@ export class FlexbotWorker {
       securedToday: data.stats.secured,
       lastAccepted: data.lastAccepted,
       intervalSeconds: data.intervalSeconds,
-      hasSession: Boolean(data.session)
+      hasSession: Boolean(data.session),
+      filters: data.filters,
+      warehouses: data.warehouses,
+      timezoneOffsetMinutes: data.timezoneOffsetMinutes,
+      telegramConfigured: Boolean(data.telegram?.botToken),
+      telegramChatID: data.telegram?.chatID || ""
     };
   }
 
