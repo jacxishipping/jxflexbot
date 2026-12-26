@@ -23,6 +23,7 @@ struct AccountView: View {
                         scanningSourcePanel
                         amazonAccountPanel
                         CaptchaSolverPanel()
+                        TelegramPanel()
                         disclaimer
                     }
                     .frame(maxWidth: 620)
@@ -72,7 +73,7 @@ struct AccountView: View {
                 .font(.flexDisplay(32))
                 .foregroundStyle(FlexbotTheme.ink)
 
-            Text("Choose how Flexbot hunts, connect Amazon Flex and control automatic CAPTCHA solving.")
+            Text("Choose how Flexbot hunts, connect Amazon Flex and control CAPTCHA solving and Telegram alerts.")
                 .font(.flexBody(14))
                 .foregroundStyle(FlexbotTheme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)

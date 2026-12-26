@@ -11,10 +11,7 @@ struct ScannerConsoleView: View {
     let onOpenFilters: () -> Void
 
     private var hasSecured: Bool {
-        model.blocksSecured > 0
-            && !model.isScanning
-            && !model.captchaPhase.isBusy
-            && !model.captchaPhase.isPaused
+        model.hasSecuredCurrentHunt
     }
 
     private var needsSettingsAction: Bool {
@@ -32,22 +29,7 @@ struct ScannerConsoleView: View {
     }
 
     private var statusTitle: String {
-        if model.isCaptchaSolving {
-            return "Solving CAPTCHA"
-        }
-        if model.isAccepting {
-            return "Securing your block"
-        }
-        if model.isScanning {
-            return "Hunting blocks"
-        }
-        if hasSecured {
-            return "Block secured"
-        }
-        if model.captchaPhase.isPaused {
-            return "Verification paused"
-        }
-        return "Ready to hunt"
+        model.workerStateTitle
     }
 
     private var statusSubtitle: String {
@@ -61,6 +43,9 @@ struct ScannerConsoleView: View {
         }
         if model.isScanning {
             return "\(model.modeTitle) · Checking every \(Int(model.scanInterval)) seconds."
+        }
+        if model.isHuntingPaused {
+            return "Flexbot is paused. Resume whenever you're ready."
         }
         if hasSecured {
             return "Your latest block is locked in. Start a fresh hunt whenever you're ready."
@@ -90,6 +75,9 @@ struct ScannerConsoleView: View {
         if model.isScanning {
             return "Stop hunting"
         }
+        if model.isHuntingPaused {
+            return "Resume hunting"
+        }
         if hasSecured {
             return "Hunt again"
         }
@@ -112,6 +100,9 @@ struct ScannerConsoleView: View {
         if model.isScanning {
             return "stop.fill"
         }
+        if model.isHuntingPaused {
+            return "play.fill"
+        }
         if hasSecured || model.captchaPhase.isPaused {
             return "arrow.clockwise"
         }
@@ -119,18 +110,14 @@ struct ScannerConsoleView: View {
     }
 
     private var scannerStatusText: String {
-        if model.isCaptchaSolving { return "Verifying" }
-        if model.isAccepting { return "Accepting" }
-        if model.isScanning { return "Scanning" }
-        if hasSecured { return "Secured" }
-        if model.captchaPhase.isPaused { return "Paused" }
-        return "Idle"
+        model.workerStateLabel
     }
 
     private var scannerStatusIcon: String {
         if model.isCaptchaSolving { return "checkmark.shield.fill" }
         if model.isAccepting { return "lock.fill" }
         if model.isScanning { return "dot.radiowaves.left.and.right" }
+        if model.isHuntingPaused { return "pause.fill" }
         if hasSecured { return "checkmark.seal.fill" }
         if model.captchaPhase.isPaused { return "exclamationmark.triangle.fill" }
         return "pause.fill"
@@ -140,7 +127,7 @@ struct ScannerConsoleView: View {
         if hasSecured { return FlexbotTheme.mint }
         if model.isCaptchaSolving { return FlexbotTheme.amber }
         if model.captchaPhase.isPaused { return FlexbotTheme.coral }
-        if model.isScanning || model.isAccepting { return FlexbotTheme.amber }
+        if model.isScanning || model.isAccepting || model.isHuntingPaused { return FlexbotTheme.amber }
         return FlexbotTheme.mutedInk
     }
 
@@ -150,15 +137,7 @@ struct ScannerConsoleView: View {
     }
 
     private var warehouseSummary: String {
-        let total = model.warehouses.count
-        if total == 0 {
-            return model.demoMode ? "No warehouses" : "No warehouses loaded"
-        }
-        let selected = model.activeWarehouses.count
-        if selected >= total {
-            return "All \(total) warehouses"
-        }
-        return "\(selected) of \(total) warehouses"
+        model.warehouseSelectionSummary
     }
 
     var body: some View {
@@ -261,6 +240,8 @@ struct ScannerConsoleView: View {
     private func primaryAction() {
         if !model.demoMode && !model.isConnected {
             onOpenSettings()
+        } else if model.isHuntingPaused {
+            model.resumeScanning()
         } else {
             model.toggleScanning()
         }

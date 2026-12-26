@@ -26,6 +26,8 @@ struct SessionStore {
         static let demoMode = "flexbot.demoMode"
         static let captchaSolverBaseURL = "flexbot.captchaSolver.baseURL"
         static let captchaStats = "flexbot.captcha.stats"
+        static let telegramChatID = "flexbot.telegram.chatID"
+        static let telegramLastUpdateID = "flexbot.telegram.lastUpdateID"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -144,5 +146,27 @@ struct SessionStore {
     func saveCaptchaStats(_ stats: CaptchaSolverStats) {
         guard let data = try? JSONEncoder().encode(stats) else { return }
         defaults.set(data, forKey: DefaultsKey.captchaStats)
+    }
+
+    // MARK: - Telegram
+
+    func loadTelegramChatID() -> String? {
+        defaults.string(forKey: DefaultsKey.telegramChatID)
+    }
+
+    func saveTelegramChatID(_ value: String?) {
+        if let value, !value.isEmpty {
+            defaults.set(value, forKey: DefaultsKey.telegramChatID)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.telegramChatID)
+        }
+    }
+
+    func loadTelegramLastUpdateID() -> Int {
+        defaults.integer(forKey: DefaultsKey.telegramLastUpdateID)
+    }
+
+    func saveTelegramLastUpdateID(_ id: Int) {
+        defaults.set(id, forKey: DefaultsKey.telegramLastUpdateID)
     }
 }

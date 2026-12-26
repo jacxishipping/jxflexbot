@@ -7,6 +7,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(FlexbotModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: AppTab = .hunter
     @State private var showSettings = false
 
@@ -52,6 +53,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) {
             AccountView()
+        }
+        .onAppear {
+            model.setAppActive(scenePhase == .active)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            model.setAppActive(newPhase == .active)
         }
         .alert("CAPTCHA needs attention", isPresented: captchaAlertBinding) {
             Button("Open Settings") {

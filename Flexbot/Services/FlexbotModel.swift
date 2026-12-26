@@ -51,6 +51,8 @@ final class FlexbotModel {
         }
     }
 
+    private(set) var telegramChatID: String = ""
+
     // MARK: - Session state
 
     private(set) var accountSession: AccountSession?
@@ -59,6 +61,7 @@ final class FlexbotModel {
 
     var feed: [FeedItem] = []
     private(set) var isScanning = false
+    private(set) var isHuntingPaused = false
     private(set) var isAccepting = false
     private(set) var acceptingOfferID: String?
     var scanError: String?
@@ -82,6 +85,15 @@ final class FlexbotModel {
     var captchaAlertMessage: String?
     var captchaConfigError: String?
 
+    // MARK: - Telegram state
+
+    private(set) var telegramBotUsername: String?
+    private(set) var telegramFeedback: String?
+    private(set) var telegramLastError: String?
+    private(set) var telegramPollingError: String?
+    private(set) var telegramIsBusy = false
+    private(set) var telegramLastVerifiedAt: Date?
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -93,6 +105,11 @@ final class FlexbotModel {
     @ObservationIgnored private var scanDelayAfterRateLimit: TimeInterval?
     @ObservationIgnored private var seenOfferIDs: Set<String> = []
     @ObservationIgnored private var matchedOfferIDs: Set<String> = []
+    @ObservationIgnored private var missedAlertOfferIDs: Set<String> = []
+    @ObservationIgnored private var telegramLastUpdateID: Int = 0
+    @ObservationIgnored private var isAppActive = false
+    @ObservationIgnored private var isTelegramPollingSuspended = false
+    @ObservationIgnored private var telegramPollTask: Task<Void, Never>?
 
     let scanInterval: TimeInterval = 2
 
@@ -126,6 +143,8 @@ final class FlexbotModel {
         self.captchaStats = storedCaptchaStats
         self.warehouseLoadError = nil
         self.captchaConfigError = nil
+        self.telegramChatID = store.loadTelegramChatID() ?? ""
+        self.telegramLastUpdateID = store.loadTelegramLastUpdateID()
     }
 
     // MARK: - Derived state
@@ -174,17 +193,90 @@ final class FlexbotModel {
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var isTelegramTokenConfigured: Bool {
+        telegramToken() != nil
+    }
+
+    var isTelegramConnected: Bool {
+        isTelegramTokenConfigured && !telegramChatID.isEmpty
+    }
+
+    var telegramDisplayError: String? {
+        telegramLastError ?? telegramPollingError
+    }
+
+    var hasSecuredCurrentHunt: Bool {
+        blocksSecured > 0
+            && !isScanning
+            && !captchaPhase.isBusy
+            && !captchaPhase.isPaused
+            && !isHuntingPaused
+    }
+
+    var workerStateTitle: String {
+        if isCaptchaSolving { return "Solving CAPTCHA" }
+        if isAccepting { return "Securing your block" }
+        if isScanning { return "Hunting blocks" }
+        if isHuntingPaused { return "Hunting paused" }
+        if hasSecuredCurrentHunt { return "Block secured" }
+        if captchaPhase.isPaused { return "Verification paused" }
+        return "Ready to hunt"
+    }
+
+    var workerStateLabel: String {
+        if isCaptchaSolving { return "Verifying" }
+        if isAccepting { return "Accepting" }
+        if isScanning { return "Scanning" }
+        if isHuntingPaused { return "Paused" }
+        if hasSecuredCurrentHunt { return "Secured" }
+        if captchaPhase.isPaused { return "Paused" }
+        return "Idle"
+    }
+
+    var warehouseSelectionSummary: String {
+        let total = warehouses.count
+        if total == 0 {
+            return demoMode ? "No warehouses" : "No warehouses loaded"
+        }
+        let selected = activeWarehouses.count
+        if selected >= total {
+            return "All \(total) warehouses"
+        }
+        return "\(selected) of \(total) warehouses"
+    }
+
+    var telegramWorkerSnapshot: TelegramWorkerSnapshot {
+        TelegramWorkerSnapshot(
+            stateTitle: workerStateTitle,
+            modeTitle: modeTitle,
+            isConnected: isConnected,
+            scans: scansCompleted,
+            offersSeen: offersSeen,
+            matches: matchesFound,
+            secured: blocksSecured,
+            lastScanAt: lastScanAt,
+            filters: filters,
+            warehouseSummary: warehouseSelectionSummary
+        )
+    }
+
     // MARK: - Scanner controls
 
     func toggleScanning() {
         if isScanning {
             stopScanning()
+        } else if isHuntingPaused {
+            resumeScanning()
         } else {
             startScanning()
         }
     }
 
     func startScanning() {
+        prepareAndStart(resetSession: true)
+    }
+
+    private func prepareAndStart(resetSession: Bool) {
         guard !isScanning, !isAccepting, !isPreparingLiveScan, !isCaptchaSolving else { return }
         if !demoMode && !isConnected {
             scanError = "Connect Amazon Flex or switch on Demo Mode to start hunting."
@@ -202,35 +294,63 @@ final class FlexbotModel {
                     self.scanError = self.warehouseLoadError ?? "Couldn't load your Amazon Flex warehouses. Try again from Settings."
                     return
                 }
-                self.beginScanLoop()
+                self.beginScanLoop(resetSession: resetSession)
             }
             return
         }
 
-        beginScanLoop()
+        beginScanLoop(resetSession: resetSession)
     }
 
-    private func beginScanLoop() {
-        guard !isScanning, !isAccepting else { return }
-
-        feed = []
-        scansCompleted = 0
-        offersSeen = 0
-        matchesFound = 0
-        blocksSecured = 0
-        seenOfferIDs = []
-        matchedOfferIDs = []
-        scanError = nil
-        securedBlock = nil
-        lastScanAt = nil
+    /// Pauses hunting while keeping the current hunt's feed and counters.
+    func pauseHunting() {
+        guard isScanning, !isAccepting else { return }
+        isHuntingPaused = true
+        isScanning = false
         nextScanAt = nil
         scanDelayAfterRateLimit = nil
-        pendingCaptcha = nil
-        captchaAlertMessage = nil
-        if captchaPhase.isPaused {
+        if captchaPhase.isBusy {
             captchaPhase = .idle
         }
-        demoGenerator.reset()
+        scanTask?.cancel()
+        scanTask = nil
+    }
+
+    func resumeScanning() {
+        guard isHuntingPaused, !isScanning, !isAccepting, !isPreparingLiveScan, !isCaptchaSolving else { return }
+        isHuntingPaused = false
+        prepareAndStart(resetSession: false)
+    }
+
+    private func beginScanLoop(resetSession: Bool = true) {
+        guard !isScanning, !isAccepting else { return }
+
+        isHuntingPaused = false
+        if resetSession {
+            feed = []
+            scansCompleted = 0
+            offersSeen = 0
+            matchesFound = 0
+            blocksSecured = 0
+            seenOfferIDs = []
+            matchedOfferIDs = []
+            missedAlertOfferIDs = []
+            scanError = nil
+            securedBlock = nil
+            lastScanAt = nil
+            nextScanAt = nil
+            scanDelayAfterRateLimit = nil
+            pendingCaptcha = nil
+            captchaAlertMessage = nil
+            if captchaPhase.isPaused {
+                captchaPhase = .idle
+            }
+            demoGenerator.reset()
+        } else {
+            scanError = nil
+            nextScanAt = nil
+            scanDelayAfterRateLimit = nil
+        }
         isScanning = true
 
         scanTask?.cancel()
@@ -241,6 +361,7 @@ final class FlexbotModel {
 
     func stopScanning() {
         isScanning = false
+        isHuntingPaused = false
         isAccepting = false
         acceptingOfferID = nil
         nextScanAt = nil
@@ -254,6 +375,7 @@ final class FlexbotModel {
 
     private func haltScanning() {
         isScanning = false
+        isHuntingPaused = false
         isAccepting = false
         acceptingOfferID = nil
         nextScanAt = nil
@@ -450,6 +572,7 @@ final class FlexbotModel {
 
         if matchedOfferIDs.insert(offer.offerId).inserted {
             matchesFound += 1
+            sendTelegramAlert(kind: .matched, offer: offer)
         }
         return true
     }
@@ -490,6 +613,7 @@ final class FlexbotModel {
             acceptedBlocks.insert(accepted, at: 0)
             blocksSecured += 1
             securedBlock = accepted
+            sendTelegramAlert(kind: .accepted, offer: offer)
             haltScanning()
         } catch {
             if Task.isCancelled || isCancellation(error) {
@@ -504,6 +628,7 @@ final class FlexbotModel {
                     item.timestamp = Date()
                 }
                 scanError = message
+                sendTelegramMissedAlert(offer, reason: message)
                 haltScanning()
                 return
             }
@@ -544,6 +669,7 @@ final class FlexbotModel {
             } else {
                 scanError = "Couldn't accept the block: \(message)"
             }
+            sendTelegramMissedAlert(offer, reason: scanError ?? message)
         }
     }
 
@@ -905,6 +1031,408 @@ final class FlexbotModel {
         return false
     }
 
+    // MARK: - Telegram
+
+    private struct TelegramActionOutcome {
+        let toast: String
+        let message: String
+    }
+
+    func setAppActive(_ active: Bool) {
+        guard active != isAppActive else { return }
+        isAppActive = active
+        refreshTelegramPolling()
+    }
+
+    func updateTelegramChatID(_ raw: String) -> String? {
+        guard let chatID = TelegramChatID.normalized(raw) else {
+            let message = "Enter your numeric Telegram chat ID, for example 123456789."
+            telegramLastError = message
+            return message
+        }
+        telegramChatID = chatID
+        store.saveTelegramChatID(chatID)
+        telegramLastError = nil
+        telegramFeedback = "Chat ID saved. Send a test message to confirm."
+        return nil
+    }
+
+    func clearTelegramLink() {
+        telegramChatID = ""
+        store.saveTelegramChatID(nil)
+        telegramBotUsername = nil
+        telegramLastVerifiedAt = nil
+        telegramLastError = nil
+        telegramPollingError = nil
+        telegramFeedback = "Telegram disconnected."
+    }
+
+    func sendTelegramTestMessage() async {
+        guard !telegramIsBusy else { return }
+        guard let client = makeTelegramClient() else {
+            telegramLastError = "Add your Telegram bot token through Flexbot's secure key entry first."
+            return
+        }
+        guard !telegramChatID.isEmpty else {
+            telegramLastError = "Link a chat ID before sending a test message."
+            return
+        }
+
+        telegramIsBusy = true
+        telegramLastError = nil
+        telegramFeedback = nil
+        defer { telegramIsBusy = false }
+
+        do {
+            if telegramBotUsername == nil {
+                telegramBotUsername = try? await client.getMe()
+            }
+            try await client.sendMessage(
+                chatID: telegramChatID,
+                text: TelegramMessageFormatter.testMessageText(botUsername: telegramBotUsername),
+                includeActions: true
+            )
+            telegramLastVerifiedAt = Date()
+            telegramFeedback = "Test message sent. Check Telegram."
+        } catch {
+            telegramLastError = TelegramBotClient.friendlyMessage(for: error)
+        }
+    }
+
+    func detectTelegramChatID() async {
+        guard !telegramIsBusy else { return }
+        guard let client = makeTelegramClient() else {
+            telegramLastError = "Add your Telegram bot token through Flexbot's secure key entry first."
+            return
+        }
+
+        telegramIsBusy = true
+        telegramLastError = nil
+        telegramFeedback = nil
+        isTelegramPollingSuspended = true
+        let previous = telegramPollTask
+        previous?.cancel()
+        await previous?.value
+        telegramPollTask = nil
+
+        do {
+            let updates = try await client.getUpdates(offset: nil, timeout: 0)
+            if let latestChatID = updates.reversed().compactMap(\.chatID).first {
+                telegramChatID = latestChatID
+                store.saveTelegramChatID(latestChatID)
+                if let maxID = updates.map(\.updateId).max() {
+                    telegramLastUpdateID = max(telegramLastUpdateID, maxID)
+                    store.saveTelegramLastUpdateID(telegramLastUpdateID)
+                }
+                if let username = try? await client.getMe(), !username.isEmpty {
+                    telegramBotUsername = username
+                }
+                telegramFeedback = "Linked chat \(latestChatID). Send a test message to confirm."
+            } else if !telegramChatID.isEmpty {
+                telegramFeedback = "Chat \(telegramChatID) is already linked."
+            } else {
+                telegramLastError = "No messages from your bot yet. Send /start to your bot in Telegram, then tap Detect again."
+            }
+        } catch is CancellationError {
+            // Keep the current link state when the request was cancelled.
+        } catch {
+            telegramLastError = TelegramBotClient.friendlyMessage(for: error)
+        }
+
+        telegramIsBusy = false
+        isTelegramPollingSuspended = false
+        refreshTelegramPolling()
+    }
+
+    private func telegramToken() -> String? {
+        guard let raw = ApiKeyManager.shared.get(key: TelegramBotClient.tokenKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    private func makeTelegramClient() -> TelegramBotClient? {
+        guard let token = telegramToken() else { return nil }
+        return TelegramBotClient(token: token)
+    }
+
+    private func sendTelegramAlert(kind: TelegramAlertKind, offer: BlockOffer, reason: String? = nil) {
+        guard isTelegramConnected, let client = makeTelegramClient() else { return }
+        let chatID = telegramChatID
+        let text = TelegramMessageFormatter.alertText(kind: kind, offer: offer, reason: reason)
+        Task { [weak self] in
+            do {
+                try await client.sendMessage(chatID: chatID, text: text, includeActions: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.telegramLastError = "Couldn't send alert: \(TelegramBotClient.friendlyMessage(for: error))"
+            }
+        }
+    }
+
+    private func sendTelegramMissedAlert(_ offer: BlockOffer, reason: String) {
+        guard missedAlertOfferIDs.insert(offer.offerId).inserted else { return }
+        sendTelegramAlert(kind: .missed, offer: offer, reason: reason)
+    }
+
+    private func refreshTelegramPolling() {
+        let previous = telegramPollTask
+        previous?.cancel()
+        telegramPollTask = nil
+        guard isAppActive, !isTelegramPollingSuspended, telegramToken() != nil else { return }
+        telegramPollTask = Task { [weak self] in
+            _ = await previous?.value
+            guard !Task.isCancelled, let self else { return }
+            await self.runTelegramPollLoop()
+        }
+    }
+
+    private func runTelegramPollLoop() async {
+        guard let token = telegramToken() else { return }
+        let client = TelegramBotClient(token: token)
+        var retryDelay: TimeInterval = 5
+
+        while !Task.isCancelled && isAppActive {
+            do {
+                let offset = telegramLastUpdateID > 0 ? telegramLastUpdateID + 1 : nil
+                let updates = try await client.getUpdates(offset: offset, timeout: 20)
+                if Task.isCancelled || !isAppActive { break }
+                telegramPollingError = nil
+                retryDelay = 5
+
+                for update in updates {
+                    if Task.isCancelled || !isAppActive { break }
+                    if update.updateId > telegramLastUpdateID {
+                        telegramLastUpdateID = update.updateId
+                        store.saveTelegramLastUpdateID(telegramLastUpdateID)
+                    }
+                    await handleTelegramUpdate(update, client: client)
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                if Task.isCancelled || !isAppActive { break }
+                if let telegramError = error as? TelegramError {
+                    switch telegramError {
+                    case .missingToken:
+                        return
+                    case .unauthorized:
+                        telegramPollingError = telegramError.errorDescription
+                        return
+                    default:
+                        break
+                    }
+                }
+                telegramPollingError = TelegramBotClient.friendlyMessage(for: error)
+                do {
+                    try await Task.sleep(for: .seconds(retryDelay))
+                } catch {
+                    break
+                }
+                retryDelay = min(retryDelay * 2, 60)
+            }
+        }
+    }
+
+    private func handleTelegramUpdate(_ update: TelegramIncomingUpdate, client: TelegramBotClient) async {
+        if telegramChatID.isEmpty {
+            guard let text = update.messageText,
+                  TelegramCommand.parse(text) == .start,
+                  let chatID = update.chatID,
+                  let normalized = TelegramChatID.normalized(chatID) else {
+                return
+            }
+            telegramChatID = normalized
+            store.saveTelegramChatID(normalized)
+            telegramLastError = nil
+            telegramFeedback = "Chat linked: \(normalized)."
+            if telegramBotUsername == nil {
+                telegramBotUsername = try? await client.getMe()
+            }
+            await sendTelegramReply(
+                chatID: normalized,
+                text: TelegramMessageFormatter.startMessageText(botUsername: telegramBotUsername),
+                client: client
+            )
+            return
+        }
+
+        guard let chatID = update.chatID, chatID == telegramChatID else { return }
+
+        if let callbackID = update.callbackQueryID, let data = update.callbackData {
+            await handleTelegramCallback(callbackID: callbackID, data: data, chatID: chatID, client: client)
+            return
+        }
+
+        guard let text = update.messageText, let command = TelegramCommand.parse(text) else { return }
+        await handleTelegramCommand(command, chatID: chatID, client: client)
+    }
+
+    private func handleTelegramCallback(
+        callbackID: String,
+        data: String,
+        chatID: String,
+        client: TelegramBotClient
+    ) async {
+        guard let action = TelegramInlineAction(rawValue: data.lowercased()) else {
+            try? await client.answerCallbackQuery(id: callbackID)
+            return
+        }
+
+        let outcome: TelegramActionOutcome
+        switch action {
+        case .pause:
+            outcome = telegramPauseOutcome()
+        case .resume:
+            outcome = telegramResumeOutcome()
+        }
+
+        do {
+            try await client.answerCallbackQuery(id: callbackID, text: outcome.toast)
+        } catch {
+            telegramLastError = "Couldn't confirm the button in Telegram: \(TelegramBotClient.friendlyMessage(for: error))"
+        }
+        await sendTelegramReply(chatID: chatID, text: outcome.message, client: client)
+    }
+
+    private func handleTelegramCommand(_ command: TelegramCommand, chatID: String, client: TelegramBotClient) async {
+        let reply: String
+        switch command {
+        case .start:
+            reply = TelegramMessageFormatter.startMessageText(botUsername: telegramBotUsername)
+        case .status:
+            reply = TelegramMessageFormatter.statusText(telegramWorkerSnapshot)
+        case .filters:
+            reply = TelegramMessageFormatter.filtersText(
+                filters: filters,
+                warehouseSummary: warehouseSelectionSummary
+            )
+        case .pause:
+            reply = telegramPauseOutcome().message
+        case .resume:
+            reply = telegramResumeOutcome().message
+        case .stop:
+            reply = telegramStopOutcome().message
+        case .unknown:
+            reply = TelegramMessageFormatter.helpText()
+        }
+        await sendTelegramReply(chatID: chatID, text: reply, client: client)
+    }
+
+    private func sendTelegramReply(chatID: String, text: String, client: TelegramBotClient) async {
+        do {
+            try await client.sendMessage(chatID: chatID, text: text, includeActions: false)
+        } catch {
+            guard !Task.isCancelled else { return }
+            telegramLastError = "Couldn't reply in Telegram: \(TelegramBotClient.friendlyMessage(for: error))"
+        }
+    }
+
+    private func telegramPauseOutcome() -> TelegramActionOutcome {
+        if isAccepting {
+            return TelegramActionOutcome(
+                toast: "Securing a block",
+                message: "Flexbot is securing a block right now. Try /pause again in a moment."
+            )
+        }
+        if isCaptchaSolving {
+            return TelegramActionOutcome(
+                toast: "Verification running",
+                message: "Flexbot is solving an Amazon verification right now. Try /pause again once the hunt is running."
+            )
+        }
+        if isHuntingPaused {
+            return TelegramActionOutcome(
+                toast: "Already paused",
+                message: "Flexbot is already paused. Send /resume to continue."
+            )
+        }
+        guard isScanning else {
+            return TelegramActionOutcome(
+                toast: "Not hunting",
+                message: "Flexbot isn't hunting right now. Send /resume to start."
+            )
+        }
+
+        pauseHunting()
+        return TelegramActionOutcome(
+            toast: "Paused",
+            message: "Paused. Flexbot is not hunting. Send /resume to continue."
+        )
+    }
+
+    private func telegramResumeOutcome() -> TelegramActionOutcome {
+        if isScanning {
+            return TelegramActionOutcome(toast: "Already hunting", message: "Flexbot is already hunting blocks.")
+        }
+        if isCaptchaSolving {
+            return TelegramActionOutcome(
+                toast: "Verification running",
+                message: "Flexbot is solving an Amazon verification. Hunting will resume when it finishes."
+            )
+        }
+        if !demoMode && !isConnected {
+            return TelegramActionOutcome(
+                toast: "Not connected",
+                message: "Flexbot isn't connected to Amazon Flex. Connect in Settings first, or switch on Demo Mode."
+            )
+        }
+
+        let wasPaused = isHuntingPaused
+        if wasPaused {
+            resumeScanning()
+        } else {
+            startScanning()
+        }
+
+        if isScanning {
+            return TelegramActionOutcome(
+                toast: "Hunting",
+                message: wasPaused
+                    ? "Hunting resumed. Flexbot is watching for blocks that match your filters."
+                    : "Hunting started. Flexbot is watching for blocks that match your filters."
+            )
+        }
+        if isPreparingLiveScan {
+            return TelegramActionOutcome(
+                toast: "Starting",
+                message: "Starting the hunt. Flexbot is loading your warehouses first."
+            )
+        }
+        if let scanError {
+            return TelegramActionOutcome(toast: "Couldn't start", message: "Couldn't start hunting: \(scanError)")
+        }
+        return TelegramActionOutcome(toast: "Starting", message: "Hunting is starting.")
+    }
+
+    private func telegramStopOutcome() -> TelegramActionOutcome {
+        if isAccepting {
+            return TelegramActionOutcome(
+                toast: "Securing a block",
+                message: "Flexbot is securing a block right now. Try /stop again in a moment."
+            )
+        }
+        if isScanning || isHuntingPaused {
+            stopScanning()
+            return TelegramActionOutcome(
+                toast: "Stopped",
+                message: "Stopped. Flexbot is idle. Send /resume to hunt again."
+            )
+        }
+        if captchaPhase.isPaused {
+            return TelegramActionOutcome(
+                toast: "Verification paused",
+                message: "Flexbot is paused on Amazon verification. Open Settings to retry, or send /resume to start a fresh hunt."
+            )
+        }
+        return TelegramActionOutcome(
+            toast: "Already stopped",
+            message: "Flexbot is already stopped. Send /resume to start hunting."
+        )
+    }
+
     // MARK: - Filters and warehouses
 
     func toggleWarehouse(_ id: String) {
@@ -944,7 +1472,7 @@ final class FlexbotModel {
         if !enabled && !isConnected {
             return
         }
-        if isScanning {
+        if isScanning || isHuntingPaused {
             stopScanning()
         }
         demoMode = enabled
@@ -972,7 +1500,7 @@ final class FlexbotModel {
             cookieHeader: result.cookieHeader
         )
 
-        if isScanning {
+        if isScanning || isHuntingPaused {
             stopScanning()
         }
         accountSession = session
@@ -1010,7 +1538,7 @@ final class FlexbotModel {
     }
 
     func disconnectAmazon() {
-        if isScanning {
+        if isScanning || isHuntingPaused {
             stopScanning()
         }
         accountSession = nil
