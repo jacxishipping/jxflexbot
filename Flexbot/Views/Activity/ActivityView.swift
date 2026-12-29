@@ -21,6 +21,7 @@ struct ActivityView: View {
     @State private var showExportNotice = false
     @State private var showGoalEditor = false
     @State private var showCalendar = false
+    @State private var showWarehouseInsights = false
 
     private var filteredRecords: [ActivityRecord] {
         model.filteredActivityRecords(date: dateFilter, outcome: outcomeFilter)
@@ -62,7 +63,7 @@ struct ActivityView: View {
             .navigationTitle("Activity")
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         showCalendar = true
                     } label: {
@@ -72,6 +73,16 @@ struct ActivityView: View {
                     }
                     .accessibilityLabel("Open weekly block calendar")
                     .accessibilityHint("Opens the calendar of accepted blocks and scanning windows.")
+
+                    Button {
+                        showWarehouseInsights = true
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(FlexbotTheme.amber)
+                    }
+                    .accessibilityLabel("Open warehouse insights")
+                    .accessibilityHint("Compares warehouse performance from your Activity history.")
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -136,6 +147,9 @@ struct ActivityView: View {
             }
             .navigationDestination(isPresented: $showCalendar) {
                 WeeklyCalendarView()
+            }
+            .navigationDestination(isPresented: $showWarehouseInsights) {
+                WarehouseInsightsView()
             }
         }
     }
