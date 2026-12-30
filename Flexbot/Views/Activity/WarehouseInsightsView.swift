@@ -11,6 +11,7 @@ struct WarehouseInsightsView: View {
     @State private var period: InsightsPeriod = .thisWeek
     @State private var expandedWarehouseID: String?
     @State private var selectedRecord: ActivityRecord?
+    @State private var showMap = false
 
     private var insights: [WarehouseInsight] {
         WarehouseInsightsCalculator.insights(
@@ -83,8 +84,24 @@ struct WarehouseInsightsView: View {
         }
         .navigationTitle("Warehouse insights")
         .toolbarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showMap = true
+                } label: {
+                    Image(systemName: "map")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.amber)
+                }
+                .accessibilityLabel("Open warehouse map")
+                .accessibilityHint("Shows warehouse and accepted block locations on a map.")
+            }
+        }
         .sheet(item: $selectedRecord) { record in
             ActivityDetailView(record: record)
+        }
+        .navigationDestination(isPresented: $showMap) {
+            WarehouseMapView(period: period)
         }
     }
 
