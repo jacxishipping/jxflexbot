@@ -22,6 +22,7 @@ struct ActivityView: View {
     @State private var showGoalEditor = false
     @State private var showCalendar = false
     @State private var showWarehouseInsights = false
+    @State private var showLogbook = false
 
     private var filteredRecords: [ActivityRecord] {
         model.filteredActivityRecords(date: dateFilter, outcome: outcomeFilter)
@@ -83,6 +84,16 @@ struct ActivityView: View {
                     }
                     .accessibilityLabel("Open warehouse insights")
                     .accessibilityHint("Compares warehouse performance from your Activity history.")
+
+                    Button {
+                        showLogbook = true
+                    } label: {
+                        Image(systemName: "book.closed")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(FlexbotTheme.amber)
+                    }
+                    .accessibilityLabel("Open logbook")
+                    .accessibilityHint("Logs mileage and expenses for accepted blocks.")
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -150,6 +161,9 @@ struct ActivityView: View {
             }
             .navigationDestination(isPresented: $showWarehouseInsights) {
                 WarehouseInsightsView()
+            }
+            .navigationDestination(isPresented: $showLogbook) {
+                LogbookView()
             }
         }
     }

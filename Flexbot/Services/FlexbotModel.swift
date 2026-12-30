@@ -150,6 +150,12 @@ final class FlexbotModel {
         }
     }
 
+    private(set) var blockLogEntries: [String: BlockLogEntry] = [:] {
+        didSet {
+            store.saveBlockLogEntries(blockLogEntries)
+        }
+    }
+
     // MARK: - Dependencies
 
     @ObservationIgnored private let store: SessionStore
@@ -219,6 +225,7 @@ final class FlexbotModel {
         self.localSnoozeUntil = store.loadLocalSnoozeUntil()
         self.lastDigestDayKey = store.loadLastDigestDayKey()
         self.weeklyEarningsGoal = store.loadWeeklyEarningsGoal()
+        self.blockLogEntries = store.loadBlockLogEntries()
     }
 
     // MARK: - Derived state
@@ -2348,6 +2355,39 @@ final class FlexbotModel {
 
     func clearWeeklyEarningsGoal() {
         weeklyEarningsGoal = nil
+    }
+
+    // MARK: - Logbook
+
+    func blockLogEntry(for offerId: String) -> BlockLogEntry? {
+        blockLogEntries[offerId]
+    }
+
+    func saveBlockLogEntry(offerId: String, miles: Double, expenses: Double) {
+        let safeMiles = (max(0, miles) * 100).rounded() / 100
+        let safeExpenses = (max(0, expenses) * 100).rounded() / 100
+        guard safeMiles.isFinite, safeExpenses.isFinite else { return }
+        var entries = blockLogEntries
+        if safeMiles == 0 && safeExpenses == 0 {
+            entries.removeValue(forKey: offerId)
+        } else {
+            entries[offerId] = BlockLogEntry(
+                offerId: offerId,
+                miles: safeMiles,
+                expenses: safeExpenses
+            )
+        }
+        blockLogEntries = entries
+    }
+
+    func clearBlockLogEntry(offerId: String) {
+        var entries = blockLogEntries
+        entries.removeValue(forKey: offerId)
+        blockLogEntries = entries
+    }
+
+    func estimatedNetEarnings(for offer: BlockOffer) -> Double {
+        LogbookCalculator.netEarnings(for: offer, entry: blockLogEntries[offer.offerId])
     }
 
     var hasAnyActivityHistory: Bool {

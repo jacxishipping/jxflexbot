@@ -36,6 +36,7 @@ struct SessionStore {
         static let localSnoozeUntil = "flexbot.schedule.localSnoozeUntil"
         static let lastDigestDayKey = "flexbot.schedule.lastDigestDayKey"
         static let weeklyEarningsGoal = "flexbot.activity.weeklyGoal"
+        static let logbookEntries = "flexbot.logbook.entries"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -327,5 +328,20 @@ struct SessionStore {
         } else {
             defaults.removeObject(forKey: DefaultsKey.weeklyEarningsGoal)
         }
+    }
+
+    // MARK: - Logbook
+
+    func loadBlockLogEntries() -> [String: BlockLogEntry] {
+        guard let data = defaults.data(forKey: DefaultsKey.logbookEntries),
+              let entries = try? JSONDecoder().decode([String: BlockLogEntry].self, from: data) else {
+            return [:]
+        }
+        return entries
+    }
+
+    func saveBlockLogEntries(_ entries: [String: BlockLogEntry]) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        defaults.set(data, forKey: DefaultsKey.logbookEntries)
     }
 }

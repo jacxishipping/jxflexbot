@@ -6,8 +6,10 @@
 import SwiftUI
 
 struct ActivityDetailView: View {
+    @Environment(FlexbotModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let record: ActivityRecord
+    @State private var showLogEditor = false
 
     private var outcomeTint: Color {
         switch record.outcome {
@@ -28,6 +30,9 @@ struct ActivityDetailView: View {
                         header
                         detailsPanel
                         reasonPanel
+                        if record.outcome == .accepted {
+                            logbookPanel
+                        }
                     }
                     .frame(maxWidth: 620)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,6 +54,9 @@ struct ActivityDetailView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showLogEditor) {
+            BlockLogEditorView(offer: record.offer)
+        }
     }
 
     private var header: some View {
@@ -166,6 +174,90 @@ struct ActivityDetailView: View {
                 .font(.flexBody(12))
                 .foregroundStyle(FlexbotTheme.faintInk)
         }
+    }
+
+    private var logbookPanel: some View {
+        let entry = model.blockLogEntry(for: record.offer.offerId)
+        let net = model.estimatedNetEarnings(for: record.offer)
+        let netColor = net >= 0 ? FlexbotTheme.mint : FlexbotTheme.coral
+
+        return FilterPanel {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "car.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.amber)
+                Text("Mileage & expenses")
+                    .font(.flexTitle(16, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.ink)
+                Spacer(minLength: 8)
+                if entry != nil {
+                    StatusPill(
+                        text: "Logged",
+                        systemImage: "checkmark.circle.fill",
+                        tint: FlexbotTheme.mint
+                    )
+                }
+            }
+
+            if let entry {
+                VStack(spacing: 12) {
+                    DetailRow(
+                        icon: "road.lanes",
+                        label: "Miles driven",
+                        value: FlexFormatters.miles(entry.miles)
+                    )
+                    Divider().overlay(FlexbotTheme.hairline)
+                    DetailRow(
+                        icon: "creditcard.fill",
+                        label: "Expenses",
+                        value: FlexFormatters.money(entry.expenses)
+                    )
+                    Divider().overlay(FlexbotTheme.hairline)
+                    netEarningsRow(net, color: netColor)
+                }
+            } else {
+                Text("No mileage or expenses logged yet. Add them to see your net after costs.")
+                    .font(.flexBody(13))
+                    .foregroundStyle(FlexbotTheme.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                netEarningsRow(net, color: netColor)
+            }
+
+            Button {
+                showLogEditor = true
+            } label: {
+                Label(
+                    entry == nil ? "Log mileage & expenses" : "Edit mileage & expenses",
+                    systemImage: "square.and.pencil"
+                )
+            }
+            .buttonStyle(FlexSecondaryButtonStyle(tint: FlexbotTheme.ink))
+            .accessibilityHint("Opens the mileage and expense editor for this block.")
+        }
+    }
+
+    private func netEarningsRow(_ amount: Double, color: Color) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "dollarsign.arrow.circlepath")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(FlexbotTheme.amber)
+                .frame(width: 22)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Estimated net earnings")
+                    .font(.flexBody(11, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.mutedInk)
+                Text(FlexFormatters.money(amount))
+                    .font(.flexBody(15, weight: .bold))
+                    .foregroundStyle(color)
+                    .monospacedDigit()
+            }
+
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Estimated net earnings: \(FlexFormatters.money(amount))")
     }
 }
 

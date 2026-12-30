@@ -43,6 +43,14 @@ enum FlexFormatters {
         return "\(hours)h \(remainder)m"
     }
 
+    static func miles(_ value: Double) -> String {
+        let safe = max(0, value)
+        if abs(safe.rounded() - safe) < 0.005 {
+            return "\(Int(safe.rounded())) mi"
+        }
+        return String(format: "%.1f mi", locale: Locale(identifier: "en_US_POSIX"), safe)
+    }
+
     /// Formats a minute-of-day value for the time-window controls.
     static func clockTime(minutes: Int, calendar: Calendar = .current) -> String {
         let normalized = ((minutes % 1440) + 1440) % 1440
