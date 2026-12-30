@@ -12,38 +12,16 @@ struct CalendarTimelineSegment: Equatable {
 
 extension DaySchedule {
     var scanningTimelineSegments: [CalendarTimelineSegment] {
-        Self.timelineSegments(start: startMinutes, end: endMinutes)
+        activeTimelineSegments
     }
 
     var quietTimelineSegments: [CalendarTimelineSegment] {
-        guard quietHoursEnabled else { return [] }
-        return Self.timelineSegments(start: quietStartMinutes, end: quietEndMinutes)
-    }
-
-    static func timelineSegments(start: Int, end: Int) -> [CalendarTimelineSegment] {
-        let safeStart = ((start % 1440) + 1440) % 1440
-        let safeEnd = ((end % 1440) + 1440) % 1440
-        if safeStart == safeEnd {
-            return [CalendarTimelineSegment(startFraction: 0, lengthFraction: 1)]
-        }
-        if safeStart < safeEnd {
-            return [
-                CalendarTimelineSegment(
-                    startFraction: Double(safeStart) / 1440,
-                    lengthFraction: Double(safeEnd - safeStart) / 1440
-                )
-            ]
-        }
-        return [
+        mergedQuietIntervals.map { interval in
             CalendarTimelineSegment(
-                startFraction: Double(safeStart) / 1440,
-                lengthFraction: Double(1440 - safeStart) / 1440
-            ),
-            CalendarTimelineSegment(
-                startFraction: 0,
-                lengthFraction: Double(safeEnd) / 1440
+                startFraction: Double(interval.startMinutes) / 1440,
+                lengthFraction: Double(interval.endMinutes - interval.startMinutes) / 1440
             )
-        ]
+        }
     }
 }
 

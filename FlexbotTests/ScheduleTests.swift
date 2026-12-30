@@ -188,9 +188,95 @@ struct ScheduleTests {
             quietStartMinutes: 12 * 60,
             quietEndMinutes: 13 * 60
         )
-        #expect(day.scanningTimelineSegments.count == 1)
+        #expect(day.scanningTimelineSegments.count == 2)
         #expect(day.quietTimelineSegments.count == 1)
         #expect(abs(day.quietTimelineSegments[0].startFraction - 0.5) < 0.0001)
+    }
+
+    @Test func multipleWindowsMergeAndQuietHoursSubtractFromAll() {
+        let day = DaySchedule(
+            isEnabled: true,
+            windows: [
+                ScheduleWindow(startMinutes: 6 * 60, endMinutes: 10 * 60),
+                ScheduleWindow(startMinutes: 9 * 60, endMinutes: 12 * 60),
+                ScheduleWindow(startMinutes: 15 * 60, endMinutes: 18 * 60)
+            ],
+            quietHoursEnabled: true,
+            quietStartMinutes: 16 * 60,
+            quietEndMinutes: 17 * 60
+        )
+
+        #expect(day.mergedScanIntervals == [
+            ScheduleMinuteInterval(startMinutes: 6 * 60, endMinutes: 12 * 60),
+            ScheduleMinuteInterval(startMinutes: 15 * 60, endMinutes: 18 * 60)
+        ])
+        #expect(day.effectiveScanIntervals == [
+            ScheduleMinuteInterval(startMinutes: 6 * 60, endMinutes: 12 * 60),
+            ScheduleMinuteInterval(startMinutes: 15 * 60, endMinutes: 16 * 60),
+            ScheduleMinuteInterval(startMinutes: 17 * 60, endMinutes: 18 * 60)
+        ])
+        #expect(day.activeTimelineSegments.count == 3)
+
+        #expect(day.allows(minuteOfDay: 8 * 60))
+        #expect(day.allows(minuteOfDay: 10 * 60 + 30))
+        #expect(!day.allows(minuteOfDay: 12 * 60 + 30))
+        #expect(!day.allows(minuteOfDay: 16 * 60 + 30))
+        #expect(day.allows(minuteOfDay: 17 * 60 + 30))
+        #expect(day.pauseReason(minuteOfDay: 12 * 60 + 30) == "Outside your scanning windows.")
+        #expect(day.pauseReason(minuteOfDay: 16 * 60 + 30) == "Quiet hours are on.")
+    }
+
+    @Test func nextAllowedStartFindsNextWindowOrAfterQuietHours() {
+        let calendar = scheduleCalendar()
+        var schedule = ScheduleSettings()
+        schedule.isEnabled = true
+        let day = DaySchedule(
+            isEnabled: true,
+            windows: [
+                ScheduleWindow(startMinutes: 6 * 60, endMinutes: 9 * 60),
+                ScheduleWindow(startMinutes: 20 * 60, endMinutes: 22 * 60)
+            ],
+            quietHoursEnabled: true,
+            quietStartMinutes: 7 * 60,
+            quietEndMinutes: 8 * 60
+        )
+        schedule.weekday = day
+        schedule.weekend = day
+
+        let gapNext = schedule.nextAllowedStart(
+            after: scheduleDate(day: 15, hour: 10),
+            calendar: calendar
+        )
+        #expect(gapNext == scheduleDate(day: 15, hour: 20))
+
+        let quietNext = schedule.nextAllowedStart(
+            after: scheduleDate(day: 15, hour: 7, minute: 30),
+            calendar: calendar
+        )
+        #expect(quietNext == scheduleDate(day: 15, hour: 8))
+    }
+
+    @Test func decodesLegacySingleWindowSchedule() throws {
+        let legacy = """
+        {
+          "isEnabled": true,
+          "startMinutes": 420,
+          "endMinutes": 1200,
+          "quietHoursEnabled": true,
+          "quietStartMinutes": 720,
+          "quietEndMinutes": 780
+        }
+        """
+        let decoded = try JSONDecoder().decode(DaySchedule.self, from: Data(legacy.utf8))
+        #expect(decoded.isEnabled)
+        #expect(decoded.windows.count == 1)
+        #expect(decoded.windows[0].startMinutes == 420)
+        #expect(decoded.windows[0].endMinutes == 1200)
+        #expect(decoded.quietHoursEnabled)
+        #expect(decoded.quietStartMinutes == 720)
+        #expect(decoded.quietEndMinutes == 780)
+        #expect(decoded.allows(minuteOfDay: 8 * 60))
+        #expect(!decoded.allows(minuteOfDay: 12 * 60 + 30))
     }
 
     @Test func sessionStorePersistsScheduleSnoozeAndDigest() {
@@ -207,8 +293,11 @@ struct ScheduleTests {
 
         var schedule = ScheduleSettings()
         schedule.isEnabled = true
-        schedule.weekday.startMinutes = 7 * 60
-        schedule.weekday.endMinutes = 20 * 60
+        schedule.weekday.windows[0].startMinutes = 7 * 60
+        schedule.weekday.windows[0].endMinutes = 20 * 60
+        schedule.weekday.windows.append(
+            ScheduleWindow(startMinutes: 21 * 60, endMinutes: 23 * 60)
+        )
         schedule.weekday.quietHoursEnabled = true
         schedule.weekend.isEnabled = false
         schedule.dailyDigestEnabled = true

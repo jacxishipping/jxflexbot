@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { allowsStart, dayKey, mapOffers, matchOffer } from "../src/flex.mjs";
-import { nextAllowedStart, scheduleEvaluation } from "../src/schedule.mjs";
+import { nextAllowedStart, normalizeDay, scheduleEvaluation } from "../src/schedule.mjs";
 import { StateStore } from "../src/store.mjs";
 import { FlexbotWorker } from "../src/worker.mjs";
 import { dailyDigestText } from "../src/telegram.mjs";
@@ -248,6 +248,46 @@ test("worker schedule evaluates weekday/weekend windows, quiet hours and next wi
 
   const next = nextAllowedStart(schedule, new Date("2026-06-15T12:30:00.000Z"));
   assert.equal(next.toISOString(), "2026-06-15T13:00:00.000Z");
+});
+
+test("worker merges multiple windows, subtracts quiet hours and migrates legacy days", () => {
+  const weekday = normalizeDay({
+    isEnabled: true,
+    windows: [
+      { startMinutes: 6 * 60, endMinutes: 10 * 60 },
+      { startMinutes: 9 * 60, endMinutes: 12 * 60 }
+    ],
+    quietHoursEnabled: true,
+    quietStartMinutes: 10 * 60,
+    quietEndMinutes: 11 * 60
+  });
+  const weekend = normalizeDay({
+    isEnabled: true,
+    startMinutes: 8 * 60,
+    endMinutes: 12 * 60
+  });
+  assert.equal(weekend.windows.length, 1);
+  assert.equal(weekend.windows[0].startMinutes, 8 * 60);
+  assert.equal(weekend.windows[0].endMinutes, 12 * 60);
+
+  const schedule = {
+    isEnabled: true,
+    weekday,
+    weekend,
+    dailyDigestEnabled: true,
+    dailyDigestMinutes: 21 * 60
+  };
+
+  // Monday June 15, 2026.
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T08:00:00.000Z")).allowed, true);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T10:30:00.000Z")).allowed, false);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T10:30:00.000Z")).reason, "Quiet hours are on.");
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T11:30:00.000Z")).allowed, true);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T12:30:00.000Z")).allowed, false);
+  assert.equal(scheduleEvaluation(schedule, new Date("2026-06-15T12:30:00.000Z")).reason, "Outside your scanning windows.");
+
+  const next = nextAllowedStart(schedule, new Date("2026-06-15T10:30:00.000Z"));
+  assert.equal(next.toISOString(), "2026-06-15T11:00:00.000Z");
 });
 
 test("worker snooze pauses scanning and resume clears it", () => {

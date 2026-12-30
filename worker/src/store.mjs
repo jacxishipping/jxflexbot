@@ -16,6 +16,7 @@ import {
   writeFileSync
 } from "node:fs";
 import path from "node:path";
+import { normalizeSchedule } from "./schedule.mjs";
 
 const EMPTY_STATE = {
   version: 1,
@@ -82,6 +83,9 @@ export class StateStore {
       merged.dailyStats = { ...(parsed.dailyStats || {}) };
       merged.history = Array.isArray(parsed.history) ? parsed.history : [];
       merged.historyRevision = Number(parsed.historyRevision) || 0;
+      if (parsed.schedule) {
+        merged.schedule = normalizeSchedule(parsed.schedule);
+      }
       if (parsed.stats?.dayKey && !merged.dailyStats[parsed.stats.dayKey]) {
         merged.dailyStats[parsed.stats.dayKey] = {
           scans: Number(parsed.stats.scans) || 0,

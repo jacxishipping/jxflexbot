@@ -1,11 +1,28 @@
 // Weekly scanning windows, quiet hours and daily digest helpers for the worker.
 
-export function normalizeDay(raw) {
+export function normalizeWindow(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   return {
-    isEnabled: source.isEnabled !== false,
     startMinutes: clampMinutes(source.startMinutes, 6 * 60),
-    endMinutes: clampMinutes(source.endMinutes, 22 * 60),
+    endMinutes: clampMinutes(source.endMinutes, 22 * 60)
+  };
+}
+
+export function normalizeDay(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  let windows;
+  if (Array.isArray(source.windows)) {
+    windows = source.windows.map(normalizeWindow);
+  } else {
+    // Migrate the previous single-window shape.
+    windows = [{
+      startMinutes: clampMinutes(source.startMinutes, 6 * 60),
+      endMinutes: clampMinutes(source.endMinutes, 22 * 60)
+    }];
+  }
+  return {
+    isEnabled: source.isEnabled !== false,
+    windows,
     quietHoursEnabled: Boolean(source.quietHoursEnabled),
     quietStartMinutes: clampMinutes(source.quietStartMinutes, 22 * 60),
     quietEndMinutes: clampMinutes(source.quietEndMinutes, 6 * 60)
@@ -33,15 +50,23 @@ export function scheduleEvaluation(schedule, date, timezoneOffsetMinutes = 0) {
   if (!profile || !profile.isEnabled) {
     return { allowed: false, reason: "No scanning scheduled for these days." };
   }
+  const normalizedProfile = normalizeDay(profile);
+  if (normalizedProfile.windows.length === 0) {
+    return { allowed: false, reason: "No scanning windows are set." };
+  }
   const minute = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
-  if (!minuteInRange(minute, profile.startMinutes, profile.endMinutes)) {
-    return { allowed: false, reason: "Outside your scanning window." };
+  const scanIntervals = mergedScanIntervals(normalizedProfile);
+  const effective = effectiveScanIntervals(normalizedProfile);
+  if (effective.some((interval) => minute >= interval.start && minute < interval.end)) {
+    return { allowed: true, reason: null };
   }
-  if (profile.quietHoursEnabled &&
-      minuteInRange(minute, profile.quietStartMinutes, profile.quietEndMinutes)) {
-    return { allowed: false, reason: "Quiet hours are on." };
+  if (scanIntervals.some((interval) => minute >= interval.start && minute < interval.end)) {
+    const quiet = mergedQuietIntervals(normalizedProfile);
+    if (quiet.some((interval) => minute >= interval.start && minute < interval.end)) {
+      return { allowed: false, reason: "Quiet hours are on." };
+    }
   }
-  return { allowed: true, reason: null };
+  return { allowed: false, reason: "Outside your scanning windows." };
 }
 
 export function nextAllowedStart(schedule, date, timezoneOffsetMinutes = 0) {
@@ -78,12 +103,71 @@ export function formatLocalTime(date, timezoneOffsetMinutes = 0) {
   });
 }
 
-function minuteInRange(minute, start, end) {
+function mergedScanIntervals(day) {
+  const intervals = [];
+  for (const window of day.windows || []) {
+    intervals.push(...windowIntervals(window.startMinutes, window.endMinutes));
+  }
+  return mergeIntervals(intervals);
+}
+
+function mergedQuietIntervals(day) {
+  if (!day.quietHoursEnabled) return [];
+  return mergeIntervals(windowIntervals(day.quietStartMinutes, day.quietEndMinutes));
+}
+
+function effectiveScanIntervals(day) {
+  const scan = mergedScanIntervals(day);
+  const quiet = mergedQuietIntervals(day);
+  if (quiet.length === 0) return scan;
+  return subtractIntervals(quiet, scan);
+}
+
+function windowIntervals(start, end) {
   const safeStart = ((Number(start) || 0) % 1440 + 1440) % 1440;
   const safeEnd = ((Number(end) || 0) % 1440 + 1440) % 1440;
-  if (safeStart === safeEnd) return true;
-  if (safeStart < safeEnd) return minute >= safeStart && minute < safeEnd;
-  return minute >= safeStart || minute < safeEnd;
+  if (safeStart === safeEnd) return [{ start: 0, end: 1440 }];
+  if (safeStart < safeEnd) return [{ start: safeStart, end: safeEnd }];
+  const result = [{ start: safeStart, end: 1440 }];
+  if (safeEnd > 0) result.push({ start: 0, end: safeEnd });
+  return result;
+}
+
+function mergeIntervals(intervals) {
+  const sorted = intervals
+    .filter((interval) => interval.end > interval.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const interval of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && interval.start <= last.end) {
+      last.end = Math.max(last.end, interval.end);
+    } else {
+      merged.push({ start: interval.start, end: interval.end });
+    }
+  }
+  return merged;
+}
+
+function subtractIntervals(quiet, scan) {
+  const result = [];
+  const sortedQuiet = [...quiet].sort((a, b) => a.start - b.start);
+  for (const interval of scan) {
+    let cursor = interval.start;
+    for (const block of sortedQuiet) {
+      if (block.end <= cursor) continue;
+      if (block.start >= interval.end) break;
+      if (block.start > cursor) {
+        result.push({ start: cursor, end: Math.min(block.start, interval.end) });
+      }
+      cursor = Math.max(cursor, block.end);
+      if (cursor >= interval.end) break;
+    }
+    if (cursor < interval.end) {
+      result.push({ start: cursor, end: interval.end });
+    }
+  }
+  return result.filter((interval) => interval.end > interval.start);
 }
 
 function clampMinutes(value, fallback) {
