@@ -129,6 +129,78 @@ export function dailyDigestText(stats, date, timezoneOffsetMinutes = 0) {
   ].join("\n");
 }
 
+export function weeklySummaryText({
+  weekStartLocalMs,
+  thisWeek,
+  previousWeek,
+  goal,
+  topWarehouse
+}) {
+  const currentStart = formatLocalDate(weekStartLocalMs);
+  const currentEnd = formatLocalDate(weekStartLocalMs + 6 * 86400000);
+  const previousWeekStart = weekStartLocalMs - 7 * 86400000;
+  const previousStart = formatLocalDate(previousWeekStart);
+  const previousEnd = formatLocalDate(previousWeekStart + 6 * 86400000);
+
+  const scanDiff = (thisWeek.scans || 0) - (previousWeek.scans || 0);
+  const acceptedDiff = (thisWeek.blocksAccepted || 0) - (previousWeek.blocksAccepted || 0);
+  const earningsDiff = (thisWeek.estimatedEarnings || 0) - (previousWeek.estimatedEarnings || 0);
+
+  const lines = [
+    `Flexbot weekly summary · ${currentStart} – ${currentEnd}`,
+    "",
+    `This week · ${currentStart} – ${currentEnd}`,
+    `Scans: ${thisWeek.scans || 0}`,
+    `Blocks accepted: ${thisWeek.blocksAccepted || 0}`,
+    `Estimated earnings: ${formatMoney(thisWeek.estimatedEarnings || 0)}`,
+    "",
+    `Previous week · ${previousStart} – ${previousEnd}`,
+    `Scans: ${previousWeek.scans || 0}`,
+    `Blocks accepted: ${previousWeek.blocksAccepted || 0}`,
+    `Estimated earnings: ${formatMoney(previousWeek.estimatedEarnings || 0)}`,
+    "",
+    `Change vs previous week: scans ${signedInt(scanDiff)} · accepted ${signedInt(acceptedDiff)} · earnings ${signedMoney(earningsDiff)}`
+  ];
+
+  if (Number.isFinite(Number(goal)) && Number(goal) > 0) {
+    const goalValue = Number(goal);
+    const earned = Number(thisWeek.estimatedEarnings) || 0;
+    const percentage = Math.min(100, Math.max(0, Math.round((earned / goalValue) * 100)));
+    const remaining = Math.max(goalValue - earned, 0);
+    const status = remaining > 0.005 ? `${formatMoney(remaining)} to go` : "Goal met";
+    lines.push(`Weekly goal: ${formatMoney(goalValue)} · ${percentage}% reached · ${status}`);
+  } else {
+    lines.push("Weekly goal: Not set");
+  }
+
+  if (topWarehouse && topWarehouse.name) {
+    lines.push(`Top warehouse: ${topWarehouse.name} (${formatMoney(topWarehouse.earnings || 0)})`);
+  } else {
+    lines.push("Top warehouse: None yet");
+  }
+
+  return lines.join("\n");
+}
+
+function formatLocalDate(ms) {
+  return new Date(ms).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric"
+  });
+}
+
+function signedInt(value) {
+  return value > 0 ? `+${value}` : `${value}`;
+}
+
+function signedMoney(value) {
+  if (Math.abs(value) < 0.005) return formatMoney(0);
+  return value > 0
+    ? `+${formatMoney(value)}`
+    : `-${formatMoney(Math.abs(value))}`;
+}
+
 export async function sendTelegramAlert(telegram, kind, offer, reason) {
   if (!telegram?.botToken || !telegram?.chatID) return;
   const text = formatAlert(kind, offer, reason);

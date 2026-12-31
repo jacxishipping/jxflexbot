@@ -181,6 +181,7 @@ final class FlexbotModel {
     @ObservationIgnored private var pendingForcedActivitySync = false
     @ObservationIgnored private var digestTask: Task<Void, Never>?
     @ObservationIgnored private var lastDigestDayKey: String?
+    @ObservationIgnored private var lastWeeklySummaryWeekKey: String?
 
     let scanInterval: TimeInterval = 2
 
@@ -226,6 +227,7 @@ final class FlexbotModel {
         self.lastDigestDayKey = store.loadLastDigestDayKey()
         self.weeklyEarningsGoal = store.loadWeeklyEarningsGoal()
         self.blockLogEntries = store.loadBlockLogEntries()
+        self.lastWeeklySummaryWeekKey = store.loadLastWeeklySummaryWeekKey()
     }
 
     // MARK: - Derived state
@@ -1871,7 +1873,9 @@ final class FlexbotModel {
         }
         if isAppActive {
             Task { [weak self] in
-                await self?.sendDailyDigestIfDue()
+                guard let self else { return }
+                await self.sendDailyDigestIfDue()
+                await self.sendWeeklySummaryIfDue()
             }
         }
     }
@@ -1941,6 +1945,7 @@ final class FlexbotModel {
             guard let self else { return }
             while !Task.isCancelled && self.isAppActive {
                 await self.sendDailyDigestIfDue()
+                await self.sendWeeklySummaryIfDue()
                 do {
                     try await Task.sleep(for: .seconds(60))
                 } catch {
@@ -1972,6 +1977,56 @@ final class FlexbotModel {
         } catch {
             // Retry on the next minute tick while the app stays active.
         }
+    }
+
+    private func sendWeeklySummaryIfDue() async {
+        guard !isCloudWorkerPaired,
+              let weekly = schedule.weeklySummary,
+              isTelegramConnected,
+              let client = makeTelegramClient() else {
+            return
+        }
+        let now = Date()
+        let calendar = Calendar.current
+        guard let week = WeeklySummaryCalculator.weekInterval(containing: now, calendar: calendar),
+              let scheduledDate = WeeklySummaryCalculator.scheduledDate(
+                  for: weekly,
+                  inWeek: week,
+                  calendar: calendar
+              ),
+              now >= scheduledDate else {
+            return
+        }
+        let weekKey = WeeklySummaryCalculator.weekKey(for: week, calendar: calendar)
+        if let last = lastWeeklySummaryWeekKey, last >= weekKey {
+            return
+        }
+        guard let data = WeeklySummaryCalculator.data(
+            now: now,
+            localDays: localActivityDays,
+            workerDays: workerActivityDays,
+            goal: weeklyEarningsGoal,
+            records: activityRecords,
+            calendar: calendar
+        ) else {
+            return
+        }
+        let text = TelegramMessageFormatter.weeklySummaryText(data)
+        do {
+            try await client.sendMessage(chatID: telegramChatID, text: text, includeActions: false)
+            updateLastWeeklySummaryWeekKey(weekKey)
+        } catch {
+            // Retry on the next minute tick while the app stays active.
+        }
+    }
+
+    private func updateLastWeeklySummaryWeekKey(_ key: String?) {
+        guard let key, !key.isEmpty else { return }
+        if let last = lastWeeklySummaryWeekKey, last >= key {
+            return
+        }
+        lastWeeklySummaryWeekKey = key
+        store.saveLastWeeklySummaryWeekKey(key)
     }
 
     private func telegramStopOutcome() async -> TelegramActionOutcome {
@@ -2064,6 +2119,9 @@ final class FlexbotModel {
             warehouses: liveWarehouses,
             telegram: telegramConfigForWorker(),
             schedule: schedule,
+            weeklyGoal: weeklyEarningsGoal,
+            weekStartWeekday: Calendar.current.firstWeekday,
+            lastWeeklySummaryWeekKey: lastWeeklySummaryWeekKey,
             telegramOffset: telegramLastUpdateID,
             timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
             intervalSeconds: Int(scanInterval)
@@ -2208,7 +2266,10 @@ final class FlexbotModel {
             telegram: telegramConfigForWorker(),
             timezoneOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
             intervalSeconds: Int(scanInterval),
-            schedule: schedule
+            schedule: schedule,
+            weeklyGoal: weeklyEarningsGoal,
+            weekStartWeekday: Calendar.current.firstWeekday,
+            lastWeeklySummaryWeekKey: lastWeeklySummaryWeekKey
         )
         do {
             let status = try await client.updateConfig(update)
@@ -2265,6 +2326,9 @@ final class FlexbotModel {
         cloudWorkerError = nil
         if let dailyStats = status.dailyStats {
             workerActivityDays = dailyStats
+        }
+        if let key = status.lastWeeklySummaryWeekKey {
+            updateLastWeeklySummaryWeekKey(key)
         }
         if let accepted = status.lastAccepted {
             mergeCloudWorkerAccepted(accepted)
@@ -2351,10 +2415,16 @@ final class FlexbotModel {
             return
         }
         weeklyEarningsGoal = rounded
+        if isCloudWorkerPaired {
+            scheduleCloudWorkerSync()
+        }
     }
 
     func clearWeeklyEarningsGoal() {
         weeklyEarningsGoal = nil
+        if isCloudWorkerPaired {
+            scheduleCloudWorkerSync()
+        }
     }
 
     // MARK: - Logbook

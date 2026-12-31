@@ -63,6 +63,53 @@ struct ScheduleView: View {
         )
     }
 
+    private var weeklySummaryEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { model.schedule.weeklySummary != nil },
+            set: { newValue in
+                var copy = model.schedule
+                if newValue {
+                    if copy.weeklySummary == nil {
+                        copy.weeklySummary = WeeklySummarySettings()
+                    }
+                } else {
+                    copy.weeklySummary = nil
+                }
+                model.schedule = copy
+            }
+        )
+    }
+
+    private var weeklySummaryWeekdayBinding: Binding<Int> {
+        Binding(
+            get: { model.schedule.weeklySummary?.weekday ?? 2 },
+            set: { newValue in
+                var copy = model.schedule
+                var weekly = copy.weeklySummary ?? WeeklySummarySettings()
+                weekly.weekday = WeeklySummaryWeekday.normalized(newValue)
+                copy.weeklySummary = weekly
+                model.schedule = copy
+            }
+        )
+    }
+
+    private var weeklySummaryTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                FlexFormatters.date(
+                    fromMinutes: model.schedule.weeklySummary?.minutes ?? WeeklySummarySettings().minutes
+                )
+            },
+            set: { newValue in
+                var copy = model.schedule
+                var weekly = copy.weeklySummary ?? WeeklySummarySettings()
+                weekly.minutes = FlexFormatters.minutes(from: newValue)
+                copy.weeklySummary = weekly
+                model.schedule = copy
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -111,7 +158,7 @@ struct ScheduleView: View {
                 .font(.flexDisplay(32))
                 .foregroundStyle(FlexbotTheme.ink)
 
-            Text("Set when Flexbot hunts during the week, when it stays quiet, and when your daily digest arrives.")
+            Text("Set when Flexbot hunts during the week, when it stays quiet, and when your Telegram digests arrive.")
                 .font(.flexBody(14))
                 .foregroundStyle(FlexbotTheme.mutedInk)
                 .fixedSize(horizontal: false, vertical: true)
@@ -193,12 +240,22 @@ struct ScheduleView: View {
 
     private var digestPanel: some View {
         FilterPanel {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Telegram digests")
+                    .font(.flexTitle(16, weight: .semibold))
+                    .foregroundStyle(FlexbotTheme.ink)
+                Text("Daily and weekly summaries sent to Telegram.")
+                    .font(.flexBody(12))
+                    .foregroundStyle(FlexbotTheme.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Daily digest")
-                        .font(.flexTitle(16, weight: .semibold))
+                        .font(.flexBody(14, weight: .semibold))
                         .foregroundStyle(FlexbotTheme.ink)
-                    Text("A summary of scans, matches, accepted blocks and estimated earnings sent to Telegram each day.")
+                    Text("A summary of scans, matches, accepted blocks and estimated earnings sent each day.")
                         .font(.flexBody(12))
                         .foregroundStyle(FlexbotTheme.mutedInk)
                         .fixedSize(horizontal: false, vertical: true)
@@ -226,19 +283,74 @@ struct ScheduleView: View {
                     .labelsHidden()
                     .tint(FlexbotTheme.amber)
                 }
+            }
 
+            Divider()
+                .overlay(FlexbotTheme.hairline)
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Weekly summary")
+                        .font(.flexBody(14, weight: .semibold))
+                        .foregroundStyle(FlexbotTheme.ink)
+                    Text("Compares this week with the previous week, including goal progress and your top-performing warehouse.")
+                        .font(.flexBody(12))
+                        .foregroundStyle(FlexbotTheme.mutedInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle("Weekly summary", isOn: weeklySummaryEnabledBinding)
+                    .labelsHidden()
+                    .tint(FlexbotTheme.amber)
+                    .accessibilityLabel("Weekly summary")
+            }
+
+            if model.schedule.weeklySummary != nil {
+                HStack(spacing: 12) {
+                    Text("Day")
+                        .font(.flexBody(14, weight: .medium))
+                        .foregroundStyle(FlexbotTheme.ink)
+                    Spacer(minLength: 8)
+                    Picker("Day", selection: weeklySummaryWeekdayBinding) {
+                        ForEach(WeeklySummaryWeekday.orderedWeekdays, id: \.self) { weekday in
+                            Text(WeeklySummaryWeekday.name(for: weekday)).tag(weekday)
+                        }
+                    }
+                    .labelsHidden()
+                    .tint(FlexbotTheme.amber)
+                    .accessibilityLabel("Weekly summary weekday")
+                }
+
+                HStack(spacing: 12) {
+                    Text("Send at")
+                        .font(.flexBody(14, weight: .medium))
+                        .foregroundStyle(FlexbotTheme.ink)
+                    Spacer(minLength: 8)
+                    DatePicker(
+                        "Send at",
+                        selection: weeklySummaryTimeBinding,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .labelsHidden()
+                    .tint(FlexbotTheme.amber)
+                }
+            }
+
+            if model.schedule.dailyDigestEnabled || model.schedule.weeklySummary != nil {
                 if !model.isTelegramConnected {
-                    Text("Link Telegram in Settings to receive the daily digest.")
+                    Text("Link Telegram in Settings to receive Telegram digests.")
                         .font(.flexBody(12, weight: .medium))
                         .foregroundStyle(FlexbotTheme.amber)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if model.isCloudWorkerPaired {
-                    Text("The paired cloud worker sends the digest even when this phone is closed.")
+                    Text("The paired cloud worker sends digests even when this phone is closed.")
                         .font(.flexBody(12))
                         .foregroundStyle(FlexbotTheme.faintInk)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("Keep Flexbot open or connect a cloud worker so the digest can be sent.")
+                    Text("Keep Flexbot open or connect a cloud worker so digests can be sent.")
                         .font(.flexBody(12))
                         .foregroundStyle(FlexbotTheme.faintInk)
                         .fixedSize(horizontal: false, vertical: true)

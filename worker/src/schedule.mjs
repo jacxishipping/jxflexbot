@@ -31,12 +31,21 @@ export function normalizeDay(raw) {
 
 export function normalizeSchedule(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
+  const weeklyRaw = source.weeklySummary && typeof source.weeklySummary === "object"
+    ? source.weeklySummary
+    : null;
   return {
     isEnabled: Boolean(source.isEnabled),
     weekday: normalizeDay(source.weekday),
     weekend: normalizeDay(source.weekend),
     dailyDigestEnabled: source.dailyDigestEnabled !== false,
-    dailyDigestMinutes: clampMinutes(source.dailyDigestMinutes, 21 * 60)
+    dailyDigestMinutes: clampMinutes(source.dailyDigestMinutes, 21 * 60),
+    weeklySummary: weeklyRaw
+      ? {
+          weekday: clampWeekday(weeklyRaw.weekday, 2),
+          minutes: clampMinutes(weeklyRaw.minutes, 9 * 60)
+        }
+      : null
   };
 }
 
@@ -174,4 +183,11 @@ function clampMinutes(value, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.max(0, Math.min(1439, Math.round(number)));
+}
+
+function clampWeekday(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  const rounded = Math.round(number);
+  return rounded >= 1 && rounded <= 7 ? rounded : fallback;
 }

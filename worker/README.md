@@ -7,7 +7,7 @@ An always-on Node.js service that keeps polling Amazon Flex for blocks when the 
 - Holds the Flex session, filters and warehouse selection encrypted at rest (AES-256-GCM in `WORKER_DATA_DIR`, default `/data`).
 - Stores only a salted hash of the pairing token; every API request uses `Authorization: Bearer <token>`.
 - Polls Flex on the configured interval, matches offers with the same rules as the app, accepts the first match, and sends Telegram alerts if Telegram is linked.
-- Honors the weekly weekday/weekend scanning windows and quiet hours, snoozes for 15/30/60 minutes, and sends a daily Telegram digest at the configured time.
+- Honors the weekly weekday/weekend scanning windows and quiet hours, snoozes for 15/30/60 minutes, and sends daily and weekly Telegram summaries at the configured times.
 - Refreshes the Amazon access token with the refresh token on 401 responses.
 - Persists pause state, daily scan and earnings counters, offer history, accepted blocks and accepted offer ids so scanning resumes after network drops or restarts.
 - Handles network errors with backoff and keeps the session alive; when Amazon asks for verification or the session expires, it reports that state to the app.

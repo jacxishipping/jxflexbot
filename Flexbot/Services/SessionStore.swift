@@ -37,6 +37,7 @@ struct SessionStore {
         static let lastDigestDayKey = "flexbot.schedule.lastDigestDayKey"
         static let weeklyEarningsGoal = "flexbot.activity.weeklyGoal"
         static let logbookEntries = "flexbot.logbook.entries"
+        static let lastWeeklySummaryWeekKey = "flexbot.schedule.lastWeeklySummaryWeekKey"
     }
 
     private var sessionAccount: String { "account-session" }
@@ -343,5 +344,19 @@ struct SessionStore {
     func saveBlockLogEntries(_ entries: [String: BlockLogEntry]) {
         guard let data = try? JSONEncoder().encode(entries) else { return }
         defaults.set(data, forKey: DefaultsKey.logbookEntries)
+    }
+
+    // MARK: - Weekly summary
+
+    func loadLastWeeklySummaryWeekKey() -> String? {
+        defaults.string(forKey: DefaultsKey.lastWeeklySummaryWeekKey)
+    }
+
+    func saveLastWeeklySummaryWeekKey(_ key: String?) {
+        if let key, !key.isEmpty {
+            defaults.set(key, forKey: DefaultsKey.lastWeeklySummaryWeekKey)
+        } else {
+            defaults.removeObject(forKey: DefaultsKey.lastWeeklySummaryWeekKey)
+        }
     }
 }

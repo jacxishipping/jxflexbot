@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { allowsStart, dayKey, mapOffers, matchOffer } from "../src/flex.mjs";
-import { nextAllowedStart, normalizeDay, scheduleEvaluation } from "../src/schedule.mjs";
+import { nextAllowedStart, normalizeDay, normalizeSchedule, scheduleEvaluation } from "../src/schedule.mjs";
 import { StateStore } from "../src/store.mjs";
 import { FlexbotWorker } from "../src/worker.mjs";
-import { dailyDigestText } from "../src/telegram.mjs";
+import { dailyDigestText, weeklySummaryText } from "../src/telegram.mjs";
 
 function offer(overrides = {}) {
   return {
@@ -335,4 +335,67 @@ test("daily digest includes scans, matches, accepted blocks and earnings", () =>
   assert.match(text, /Matches: 3/);
   assert.match(text, /Blocks accepted: 1/);
   assert.match(text, /\$92/);
+});
+
+test("weekly summary normalizes settings, builds comparison text and dedupes last week", () => {
+  const normalized = normalizeSchedule({
+    isEnabled: true,
+    weekday: { isEnabled: true, windows: [{ startMinutes: 360, endMinutes: 1320 }] },
+    weekend: { isEnabled: true, windows: [{ startMinutes: 360, endMinutes: 1320 }] },
+    weeklySummary: { weekday: 3, minutes: 600 },
+    dailyDigestEnabled: true,
+    dailyDigestMinutes: 1260
+  });
+  assert.equal(normalized.weeklySummary.weekday, 3);
+  assert.equal(normalized.weeklySummary.minutes, 600);
+  assert.equal(normalizeSchedule({ isEnabled: true }).weeklySummary, null);
+
+  const text = weeklySummaryText({
+    weekStartLocalMs: Date.UTC(2026, 5, 14),
+    thisWeek: { scans: 15, blocksAccepted: 2, estimatedEarnings: 150 },
+    previousWeek: { scans: 20, blocksAccepted: 1, estimatedEarnings: 80 },
+    goal: 400,
+    topWarehouse: { name: "DLV2 · North Valley Station", earnings: 150 }
+  });
+  assert.match(text, /This week/);
+  assert.match(text, /Previous week/);
+  assert.match(text, /Blocks accepted: 2/);
+  assert.match(text, /Estimated earnings: \$150/);
+  assert.match(text, /earnings \+\$70/);
+  assert.match(text, /Weekly goal: \$400/);
+  assert.match(text, /38% reached/);
+  assert.match(text, /\$250 to go/);
+  assert.match(text, /Top warehouse: DLV2 · North Valley Station \(\$150\)/);
+
+  const directory = mkdtempSync(path.join(os.tmpdir(), "flexbot-worker-"));
+  try {
+    const store = new StateStore(directory);
+    const worker = new FlexbotWorker(store);
+    worker.runtime.heartbeatAt = new Date().toISOString();
+    worker.pair("pairing-token-123456", {
+      session: {
+        refreshToken: "refresh",
+        accessToken: "access",
+        cookieHeader: "",
+        instanceId: "instance",
+        connectedAt: new Date().toISOString()
+      },
+      filters: filters(),
+      warehouses: [{ id: "dlv2", name: "DLV2" }],
+      weeklyGoal: 500,
+      weekStartWeekday: 1,
+      lastWeeklySummaryWeekKey: "2026-06-14",
+      timezoneOffsetMinutes: 0
+    });
+    assert.equal(worker.store.data.weeklyGoal, 500);
+    assert.equal(worker.store.data.weekStartWeekday, 1);
+    assert.equal(worker.store.data.lastWeeklySummaryWeekKey, "2026-06-14");
+    assert.equal(worker.status().lastWeeklySummaryWeekKey, "2026-06-14");
+
+    worker.applyConfig({ lastWeeklySummaryWeekKey: "2026-06-07", weeklyGoal: null });
+    assert.equal(worker.store.data.lastWeeklySummaryWeekKey, "2026-06-14");
+    assert.equal(worker.store.data.weeklyGoal, null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

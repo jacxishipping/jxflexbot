@@ -36,6 +36,9 @@ const EMPTY_STATE = {
   lastAccepted: null,
   acceptedOfferIds: [],
   schedule: null,
+  weeklyGoal: null,
+  weekStartWeekday: 1,
+  lastWeeklySummaryWeekKey: null,
   snoozeUntil: null,
   lastDigestDayKey: null,
   telegramUpdateOffset: 0
@@ -159,6 +162,9 @@ export class StateStore {
     this.data.lastAccepted = null;
     this.data.acceptedOfferIds = [];
     this.data.schedule = null;
+    this.data.weeklyGoal = null;
+    this.data.weekStartWeekday = 1;
+    this.data.lastWeeklySummaryWeekKey = null;
     this.data.snoozeUntil = null;
     this.data.lastDigestDayKey = null;
     this.save();

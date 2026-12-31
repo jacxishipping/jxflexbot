@@ -47,6 +47,7 @@ struct CloudWorkerStatus: Codable, Equatable {
     var dailyStats: [String: ActivityDayStats]?
     var activityRevision: Int?
     var snoozeUntil: Date?
+    var lastWeeklySummaryWeekKey: String?
     var intervalSeconds: Int?
     var hasSession: Bool?
 
@@ -84,6 +85,9 @@ struct CloudWorkerPairRequest: Encodable {
     let warehouses: [Warehouse]
     let telegram: CloudWorkerTelegramConfig?
     let schedule: ScheduleSettings
+    let weeklyGoal: Double?
+    let weekStartWeekday: Int
+    let lastWeeklySummaryWeekKey: String?
     let telegramOffset: Int
     let timezoneOffsetMinutes: Int
     let intervalSeconds: Int
@@ -97,6 +101,9 @@ struct CloudWorkerConfigUpdate: Encodable {
     let timezoneOffsetMinutes: Int?
     let intervalSeconds: Int?
     let schedule: ScheduleSettings?
+    let weeklyGoal: Double?
+    let weekStartWeekday: Int?
+    let lastWeeklySummaryWeekKey: String?
 
     enum CodingKeys: String, CodingKey {
         case filters
@@ -106,6 +113,9 @@ struct CloudWorkerConfigUpdate: Encodable {
         case timezoneOffsetMinutes
         case intervalSeconds
         case schedule
+        case weeklyGoal
+        case weekStartWeekday
+        case lastWeeklySummaryWeekKey
     }
 
     init(
@@ -115,7 +125,10 @@ struct CloudWorkerConfigUpdate: Encodable {
         telegram: CloudWorkerTelegramConfig?,
         timezoneOffsetMinutes: Int?,
         intervalSeconds: Int?,
-        schedule: ScheduleSettings? = nil
+        schedule: ScheduleSettings? = nil,
+        weeklyGoal: Double? = nil,
+        weekStartWeekday: Int? = nil,
+        lastWeeklySummaryWeekKey: String? = nil
     ) {
         self.filters = filters
         self.warehouses = warehouses
@@ -124,6 +137,9 @@ struct CloudWorkerConfigUpdate: Encodable {
         self.timezoneOffsetMinutes = timezoneOffsetMinutes
         self.intervalSeconds = intervalSeconds
         self.schedule = schedule
+        self.weeklyGoal = weeklyGoal
+        self.weekStartWeekday = weekStartWeekday
+        self.lastWeeklySummaryWeekKey = lastWeeklySummaryWeekKey
     }
 
     func encode(to encoder: Encoder) throws {
@@ -139,6 +155,13 @@ struct CloudWorkerConfigUpdate: Encodable {
         try container.encodeIfPresent(timezoneOffsetMinutes, forKey: .timezoneOffsetMinutes)
         try container.encodeIfPresent(intervalSeconds, forKey: .intervalSeconds)
         try container.encodeIfPresent(schedule, forKey: .schedule)
+        if let weeklyGoal {
+            try container.encode(weeklyGoal, forKey: .weeklyGoal)
+        } else {
+            try container.encodeNil(forKey: .weeklyGoal)
+        }
+        try container.encodeIfPresent(weekStartWeekday, forKey: .weekStartWeekday)
+        try container.encodeIfPresent(lastWeeklySummaryWeekKey, forKey: .lastWeeklySummaryWeekKey)
     }
 }
 

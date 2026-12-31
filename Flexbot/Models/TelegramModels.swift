@@ -207,6 +207,65 @@ enum TelegramMessageFormatter {
         return lines.joined(separator: "\n")
     }
 
+    static func weeklySummaryText(_ data: WeeklySummaryData) -> String {
+        let currentStart = data.weekStart.formatted(.dateTime.month(.abbreviated).day())
+        let currentEnd = data.weekEnd.addingTimeInterval(-1).formatted(.dateTime.month(.abbreviated).day())
+        let previousStart = data.weekStart.addingTimeInterval(-7 * 86400).formatted(.dateTime.month(.abbreviated).day())
+        let previousEnd = data.weekStart.addingTimeInterval(-1).formatted(.dateTime.month(.abbreviated).day())
+
+        let scanDiff = data.thisWeek.scans - data.previousWeek.scans
+        let acceptedDiff = data.thisWeek.blocksAccepted - data.previousWeek.blocksAccepted
+        let earningsDiff = data.thisWeek.estimatedEarnings - data.previousWeek.estimatedEarnings
+
+        var lines: [String] = []
+        lines.append("Flexbot weekly summary · \(currentStart) – \(currentEnd)")
+        lines.append("")
+        lines.append("This week · \(currentStart) – \(currentEnd)")
+        lines.append("Scans: \(data.thisWeek.scans)")
+        lines.append("Blocks accepted: \(data.thisWeek.blocksAccepted)")
+        lines.append("Estimated earnings: \(FlexFormatters.money(data.thisWeek.estimatedEarnings))")
+        lines.append("")
+        lines.append("Previous week · \(previousStart) – \(previousEnd)")
+        lines.append("Scans: \(data.previousWeek.scans)")
+        lines.append("Blocks accepted: \(data.previousWeek.blocksAccepted)")
+        lines.append("Estimated earnings: \(FlexFormatters.money(data.previousWeek.estimatedEarnings))")
+        lines.append("")
+        lines.append(
+            "Change vs previous week: scans \(signedInt(scanDiff)) · accepted \(signedInt(acceptedDiff)) · earnings \(signedMoney(earningsDiff))"
+        )
+        lines.append(goalLine(data: data))
+        if let top = data.topWarehouse {
+            lines.append("Top warehouse: \(top.name) (\(FlexFormatters.money(top.earnings)))")
+        } else {
+            lines.append("Top warehouse: None yet")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func goalLine(data: WeeklySummaryData) -> String {
+        guard let goal = data.goal, goal > 0 else {
+            return "Weekly goal: Not set"
+        }
+        let earned = data.thisWeek.estimatedEarnings
+        let percentage = min(100, max(0, Int((earned / goal * 100).rounded())))
+        let remaining = max(goal - earned, 0)
+        let status = remaining > 0.005
+            ? "\(FlexFormatters.money(remaining)) to go"
+            : "Goal met"
+        return "Weekly goal: \(FlexFormatters.money(goal)) · \(percentage)% reached · \(status)"
+    }
+
+    private static func signedInt(_ value: Int) -> String {
+        value > 0 ? "+\(value)" : "\(value)"
+    }
+
+    private static func signedMoney(_ value: Double) -> String {
+        if abs(value) < 0.005 { return FlexFormatters.money(0) }
+        return value > 0
+            ? "+\(FlexFormatters.money(value))"
+            : "-\(FlexFormatters.money(abs(value)))"
+    }
+
     private static func filtersSummary(_ filters: BlockFilters, warehouses: String) -> String {
         "\(filters.minPayText)+ · \(filters.durationText)+ · \(filters.timeWindowText) · \(warehouses)"
     }

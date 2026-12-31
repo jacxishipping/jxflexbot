@@ -245,12 +245,35 @@ struct DaySchedule: Codable, Equatable {
     }
 }
 
+struct WeeklySummarySettings: Codable, Equatable {
+    var weekday: Int = 2 // Calendar weekday: 1 Sunday ... 7 Saturday, default Monday
+    var minutes: Int = 9 * 60
+}
+
+enum WeeklySummaryWeekday {
+    /// Monday-first display order for the weekday picker.
+    static let orderedWeekdays = [2, 3, 4, 5, 6, 7, 1]
+
+    static func normalized(_ value: Int) -> Int {
+        (1...7).contains(value) ? value : 2
+    }
+
+    static func name(for weekday: Int, calendar: Calendar = .current) -> String {
+        let normalized = self.normalized(weekday)
+        let symbols = calendar.weekdaySymbols
+        let index = normalized - 1
+        guard index >= 0, index < symbols.count else { return "Monday" }
+        return symbols[index]
+    }
+}
+
 struct ScheduleSettings: Codable, Equatable {
     var isEnabled: Bool = false
     var weekday: DaySchedule = .defaultWeekday
     var weekend: DaySchedule = .defaultWeekend
     var dailyDigestEnabled: Bool = true
     var dailyDigestMinutes: Int = 21 * 60
+    var weeklySummary: WeeklySummarySettings? = nil
 
     static let `default` = ScheduleSettings()
 

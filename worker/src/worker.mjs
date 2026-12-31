@@ -17,7 +17,8 @@ import {
   sendTelegramMessage,
   telegramFiltersText,
   telegramStatusText,
-  warehouseSummary
+  warehouseSummary,
+  weeklySummaryText
 } from "./telegram.mjs";
 import {
   formatLocalTime,
@@ -73,6 +74,8 @@ export class FlexbotWorker {
 
   pair(token, payload) {
     this.store.setPairingToken(token);
+    this.store.data.weeklyGoal = null;
+    this.store.data.lastWeeklySummaryWeekKey = null;
     this.applyConfig(payload, { persist: false });
     this.store.data.paused = false;
     this.store.data.autoPaused = false;
@@ -107,7 +110,11 @@ export class FlexbotWorker {
       session: data.session,
       telegram: data.telegram,
       timezoneOffsetMinutes: data.timezoneOffsetMinutes,
-      intervalSeconds: data.intervalSeconds
+      intervalSeconds: data.intervalSeconds,
+      schedule: data.schedule,
+      weeklyGoal: data.weeklyGoal,
+      weekStartWeekday: data.weekStartWeekday,
+      lastWeeklySummaryWeekKey: data.lastWeeklySummaryWeekKey
     });
 
     if ("session" in payload) {
@@ -173,13 +180,38 @@ export class FlexbotWorker {
       data.schedule = normalizeSchedule(payload.schedule);
     }
 
+    if ("weeklyGoal" in payload) {
+      const goal = Number(payload.weeklyGoal);
+      data.weeklyGoal = Number.isFinite(goal) && goal > 0 ? goal : null;
+    }
+
+    if ("weekStartWeekday" in payload) {
+      const weekday = Math.round(Number(payload.weekStartWeekday));
+      if (weekday >= 1 && weekday <= 7) {
+        data.weekStartWeekday = weekday;
+      }
+    }
+
+    if ("lastWeeklySummaryWeekKey" in payload) {
+      const incoming = payload.lastWeeklySummaryWeekKey;
+      if (typeof incoming === "string" && incoming) {
+        if (!data.lastWeeklySummaryWeekKey || incoming > data.lastWeeklySummaryWeekKey) {
+          data.lastWeeklySummaryWeekKey = incoming;
+        }
+      }
+    }
+
     const current = JSON.stringify({
       filters: data.filters,
       warehouses: data.warehouses,
       session: data.session,
       telegram: data.telegram,
       timezoneOffsetMinutes: data.timezoneOffsetMinutes,
-      intervalSeconds: data.intervalSeconds
+      intervalSeconds: data.intervalSeconds,
+      schedule: data.schedule,
+      weeklyGoal: data.weeklyGoal,
+      weekStartWeekday: data.weekStartWeekday,
+      lastWeeklySummaryWeekKey: data.lastWeeklySummaryWeekKey
     });
 
     if (persist && current !== previous) {
@@ -289,6 +321,7 @@ export class FlexbotWorker {
       dailyStats: data.dailyStats || {},
       activityRevision: data.historyRevision || 0,
       snoozeUntil: snoozeActive ? data.snoozeUntil : null,
+      lastWeeklySummaryWeekKey: data.lastWeeklySummaryWeekKey || null,
       intervalSeconds: data.intervalSeconds,
       hasSession: Boolean(data.session)
     };
@@ -389,6 +422,7 @@ export class FlexbotWorker {
         continue;
       }
       await this.maybeSendDigest();
+      await this.maybeSendWeeklySummary();
       if (data.paused) {
         this.runtime.isScanning = false;
         this.runtime.nextScanAt = null;
@@ -638,6 +672,106 @@ export class FlexbotWorker {
     } catch (error) {
       console.error(`Telegram digest failed: ${error.message}`);
     }
+  }
+
+  async maybeSendWeeklySummary() {
+    const data = this.store.data;
+    const schedule = data.schedule;
+    const weekly = schedule?.weeklySummary;
+    const telegram = data.telegram;
+    if (!this.store.isPaired() || !weekly) return;
+    if (!telegram?.botToken || !telegram?.chatID) return;
+
+    const offset = data.timezoneOffsetMinutes || 0;
+    const now = new Date();
+    const nowLocalMs = now.getTime() + offset * 60000;
+    const shifted = new Date(nowLocalMs);
+    const localDayStartMs = Date.UTC(
+      shifted.getUTCFullYear(),
+      shifted.getUTCMonth(),
+      shifted.getUTCDate()
+    );
+    const weekStartWeekday = Number(data.weekStartWeekday) >= 1 && Number(data.weekStartWeekday) <= 7
+      ? Number(data.weekStartWeekday)
+      : 1;
+    const currentSwiftWeekday = shifted.getUTCDay() + 1;
+    const daysSinceWeekStart = (currentSwiftWeekday - weekStartWeekday + 7) % 7;
+    const weekStartLocalMs = localDayStartMs - daysSinceWeekStart * 86400000;
+    const weekKey = new Date(weekStartLocalMs).toISOString().slice(0, 10);
+    if (data.lastWeeklySummaryWeekKey && data.lastWeeklySummaryWeekKey >= weekKey) return;
+
+    const configuredWeekday = Number(weekly.weekday) >= 1 && Number(weekly.weekday) <= 7
+      ? Number(weekly.weekday)
+      : 2;
+    const configuredMinutes = Number.isFinite(Number(weekly.minutes))
+      ? Math.max(0, Math.min(1439, Math.round(Number(weekly.minutes))))
+      : 9 * 60;
+    const dayOffset = (configuredWeekday - weekStartWeekday + 7) % 7;
+    const scheduledLocalMs = weekStartLocalMs + dayOffset * 86400000 + configuredMinutes * 60000;
+    if (nowLocalMs < scheduledLocalMs) return;
+
+    data.lastWeeklySummaryWeekKey = weekKey;
+    this.store.save();
+
+    const previousWeekStartMs = weekStartLocalMs - 7 * 86400000;
+    const thisWeek = this.weeklyStatsForWeek(weekStartLocalMs);
+    const previousWeek = this.weeklyStatsForWeek(previousWeekStartMs);
+    const topWarehouse = this.topWarehouseForWeek(weekStartLocalMs, offset);
+    const goal = Number(data.weeklyGoal) > 0 ? Number(data.weeklyGoal) : null;
+    const text = weeklySummaryText({
+      weekStartLocalMs,
+      thisWeek,
+      previousWeek,
+      goal,
+      topWarehouse
+    });
+    try {
+      await sendTelegramMessage(telegram, text, false);
+    } catch (error) {
+      console.error(`Telegram weekly summary failed: ${error.message}`);
+    }
+  }
+
+  weeklyStatsForWeek(weekStartLocalMs) {
+    const data = this.store.data;
+    let scans = 0;
+    let blocksAccepted = 0;
+    let estimatedEarnings = 0;
+    for (let index = 0; index < 7; index += 1) {
+      const key = new Date(weekStartLocalMs + index * 86400000).toISOString().slice(0, 10);
+      const stats = data.dailyStats?.[key];
+      if (!stats) continue;
+      scans += Number(stats.scans) || 0;
+      blocksAccepted += Number(stats.secured) || 0;
+      estimatedEarnings += Number(stats.earnings) || 0;
+    }
+    return { scans, blocksAccepted, estimatedEarnings };
+  }
+
+  topWarehouseForWeek(weekStartLocalMs, offset) {
+    const history = Array.isArray(this.store.data.history) ? this.store.data.history : [];
+    const weekStartAbsMs = weekStartLocalMs - offset * 60000;
+    const weekEndAbsMs = weekStartAbsMs + 7 * 86400000;
+    const totals = new Map();
+    for (const record of history) {
+      if (record.outcome !== "accepted" || !record.offer) continue;
+      const timestamp = Date.parse(record.timestamp);
+      if (!Number.isFinite(timestamp) || timestamp < weekStartAbsMs || timestamp >= weekEndAbsMs) {
+        continue;
+      }
+      const id = record.offer.warehouseId || record.offer.warehouseName || "unknown";
+      const existing = totals.get(id) || {
+        name: record.offer.warehouseName || "Warehouse",
+        earnings: 0
+      };
+      existing.earnings += Number(record.offer.pay) || 0;
+      totals.set(id, existing);
+    }
+    let best = null;
+    for (const entry of totals.values()) {
+      if (!best || entry.earnings > best.earnings) best = entry;
+    }
+    return best && best.earnings > 0 ? best : null;
   }
 
   async runTelegramLoop() {
